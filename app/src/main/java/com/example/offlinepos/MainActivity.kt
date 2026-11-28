@@ -186,6 +186,7 @@ fun MainApp(viewModel: PosViewModel) {
     val bannerMessage by viewModel.bannerMessage.collectAsState()
     val detailsProduct by viewModel.detailsProduct.collectAsState()
     val roofingProduct by viewModel.roofingProduct.collectAsState()
+    val activeProducts by viewModel.activeProducts.collectAsState()
     val storeProfile by viewModel.storeProfile.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -276,6 +277,7 @@ fun MainApp(viewModel: PosViewModel) {
                 PosTab.INVENTORY -> InventoryScreen(
                     viewModel = viewModel,
                     onNavigateBack = { selectedTab = PosTab.REGISTER },
+                    onOpenCart = { showCartSheet = true },
                 )
                 PosTab.SALES -> SalesHistoryScreen(
                     viewModel = viewModel,
@@ -306,9 +308,9 @@ fun MainApp(viewModel: PosViewModel) {
             canApplyDiscount = actor.canApplyDiscount,
             taxRatePercent = storeProfile.taxRatePercent,
             customLogoPath = storeProfile.customLogoPath,
-            onQuantityChange = { id, qty -> viewModel.updateQuantity(id, qty) },
-            onRemoveItem = { id -> viewModel.removeFromCart(id) },
-            onApplyDiscount = { id, disc -> viewModel.applyDiscount(id, disc) },
+            onQuantityChange = { id, qty, lineKey -> viewModel.updateQuantity(id, qty, lineKey) },
+            onRemoveItem = { id, lineKey -> viewModel.removeFromCart(id, lineKey) },
+            onApplyDiscount = { id, disc, lineKey -> viewModel.applyDiscount(id, disc, lineKey) },
             onApplyPromoCode = { viewModel.applyPromoCodeToCart(it) },
             onToggleWholesale = { id -> viewModel.toggleCartItemWholesale(id) },
             onClearCart = { viewModel.clearCart() },
@@ -366,25 +368,31 @@ fun MainApp(viewModel: PosViewModel) {
 
     // Product Details Dialog (Shown on double tap from any search or inventory screen)
     val allCategories by viewModel.categories.collectAsState()
-    detailsProduct?.let { product ->
+    detailsProduct?.let { snapshotProduct ->
+        val liveProduct = activeProducts.find { it.productId == snapshotProduct.productId } ?: snapshotProduct
         ProductDetailsDialog(
-            product = product,
+            product = liveProduct,
             categories = allCategories,
             onDismiss = { viewModel.dismissProductDetails() },
-            onAddToCart = { viewModel.addToCart(product) },
-            onAdjustStock = { qty -> viewModel.adjustStock(product.productId, qty) },
+            onAddToCart = { viewModel.addToCart(liveProduct) },
+            onAdjustStock = { qty -> viewModel.adjustStock(liveProduct.productId, qty) },
             onUpdateProduct = { updated -> viewModel.updateProduct(updated) },
             onSaveImage = { uri -> viewModel.saveImageFromGalleryUri(uri) },
         )
     }
 
     // Roofing Calculator Dialog
-    roofingProduct?.let { product ->
+    roofingProduct?.let { snapshotProduct ->
+        val liveProduct = activeProducts.find { it.productId == snapshotProduct.productId } ?: snapshotProduct
+        val inCartQty = cart
+            .filter { it.productId == liveProduct.productId }
+            .sumOf { it.effectiveQuantity * it.unitMultiplier.toDouble() }
         RoofingCalculatorDialog(
-            product = product,
+            product = liveProduct,
+            alreadyInCartQty = inCartQty,
             onDismiss = { viewModel.dismissRoofingCalculator() },
             onConfirm = { lengthFeet, sheetQty, _ ->
-                viewModel.addRoofingSheetToCart(product, lengthFeet, sheetQty)
+                viewModel.addRoofingSheetToCart(liveProduct, lengthFeet, sheetQty)
             }
         )
     }

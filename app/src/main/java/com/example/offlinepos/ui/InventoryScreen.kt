@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Sell
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -111,12 +112,17 @@ import com.example.offlinepos.domain.ProductDraft
 fun InventoryScreen(
     viewModel: PosViewModel,
     onNavigateBack: () -> Unit = {},
+    onOpenCart: (() -> Unit)? = null,
 ) {
     val products by viewModel.activeProducts.collectAsState()
     val categories by viewModel.categories.collectAsState()
     val storeProfile by viewModel.storeProfile.collectAsState()
     val predictions by viewModel.stockPredictions.collectAsState()
+    val cart by viewModel.cart.collectAsState()
+    val totals by viewModel.totals.collectAsState()
     val context = LocalContext.current
+    val totalCartItems = cart.sumOf { it.effectiveQuantity }
+    val showFloatingCart = onOpenCart != null && cart.isNotEmpty() && totalCartItems > 0.0
 
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(true) }
@@ -197,6 +203,18 @@ fun InventoryScreen(
                             tint = Color(0xFF334155)
                         )
                     }
+                    if (showFloatingCart) {
+                        IconButton(
+                            onClick = { onOpenCart?.invoke() },
+                            modifier = Modifier.testTag("inventory_top_cart_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ShoppingCart,
+                                contentDescription = "Open Cart",
+                                tint = Color(0xFFDC2626)
+                            )
+                        }
+                    }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.White,
@@ -209,7 +227,9 @@ fun InventoryScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { showAddDialog = true },
-                modifier = Modifier.testTag("add_new_product_fab"),
+                modifier = Modifier
+                    .padding(bottom = if (showFloatingCart) 74.dp else 0.dp)
+                    .testTag("add_new_product_fab"),
                 containerColor = Color(0xFFE2E8F0),
                 contentColor = Color(0xFF1E293B),
                 shape = RoundedCornerShape(16.dp),
@@ -227,10 +247,15 @@ fun InventoryScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .background(Color.White)
+        ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
                 .background(Color.White)
         ) {
             // Animated Search Input Bar
@@ -336,6 +361,61 @@ fun InventoryScreen(
                     }
                 }
             }
+        }
+
+        if (showFloatingCart) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 12.dp, start = 16.dp, end = 16.dp)
+                    .fillMaxWidth()
+                    .clickable { onOpenCart?.invoke() }
+                    .testTag("inventory_floating_cart_bar"),
+                shape = RoundedCornerShape(28.dp),
+                color = Color(0xFFDC2626),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Default.ShoppingCart,
+                            contentDescription = "Cart",
+                            tint = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "ဘောက်ချာတွင် ${Money.formatQty(totalCartItems)} ခု ရှိနေပါသည်",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.5.sp
+                            )
+                            Text(
+                                text = "%,d Ks".format(totals.totalMinor),
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = { onOpenCart?.invoke() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color(0xFFDC2626)
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("inventory_checkout_button")
+                    ) {
+                        Text("ငွေရှင်းမည်", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
         }
     }
 

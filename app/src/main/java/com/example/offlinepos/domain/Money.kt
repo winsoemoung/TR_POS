@@ -61,9 +61,18 @@ data class CartItem(
     val costPriceMinor: Long = 0L,
     val unitMultiplier: Long = 1L,
     val quantityDecimal: Double? = null,
+    val isRoofingSheet: Boolean = false,
+    val roofingLengthFeet: Long? = null,
 ) {
     val effectiveQuantity: Double
         get() = quantityDecimal ?: quantity.toDouble()
+
+    val lineKey: String
+        get() = when {
+            isRoofingSheet && roofingLengthFeet != null -> "${productId}_roof_${roofingLengthFeet}"
+            isWholesale -> "${productId}_ws"
+            else -> "${productId}_rt"
+        }
 
     val grossAmountMinor: Long
         get() = when (val res = Money.calculateLineGross(unitPriceMinor, quantity, quantityDecimal)) {

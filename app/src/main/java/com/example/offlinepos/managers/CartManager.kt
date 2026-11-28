@@ -143,64 +143,125 @@ class CartManager {
     }
 
     fun addRoofingSheetToCart(product: ProductEntity, lengthFeet: Long, sheetQty: Long, taxRatePercent: Double, deliveryFee: Long) {
+        if (lengthFeet <= 0L || sheetQty <= 0L) return
+        val pricePerSheet = try {
+            Math.multiplyExact(product.sellPriceMinor, lengthFeet)
+        } catch (_: ArithmeticException) {
+            return
+        }
+        val costPerSheet = try {
+            Math.multiplyExact(product.costPriceMinor, lengthFeet)
+        } catch (_: ArithmeticException) {
+            product.costPriceMinor * lengthFeet
+        }
         val currentList = _cart.value.toMutableList()
-        val pricePerSheet = product.sellPriceMinor * lengthFeet
+        val existingIdx = currentList.indexOfFirst {
+            it.productId == product.productId && it.isRoofingSheet && it.roofingLengthFeet == lengthFeet
+        }
         val singleTax = ((pricePerSheet * taxRatePercent) / 100.0).roundToLong()
-        val lineTax = singleTax * sheetQty
-        val lineName = "${product.name} (${lengthFeet} ပေ x ${sheetQty} ချပ်)"
 
-        currentList.add(
-            CartItem(
-                productId = product.productId,
-                name = lineName,
+        if (existingIdx >= 0) {
+            val existing = currentList[existingIdx]
+            val newQty = existing.quantity + sheetQty
+            currentList[existingIdx] = existing.copy(
+                name = "${product.name} (${lengthFeet} ပေ x ${newQty} ချပ်)",
                 unitPriceMinor = pricePerSheet,
-                quantity = sheetQty,
-                lineDiscountMinor = 0,
-                lineTaxMinor = lineTax,
-                unitName = "ချပ်",
-                costPriceMinor = product.costPriceMinor * lengthFeet,
+                quantity = newQty,
+                lineTaxMinor = singleTax * newQty,
+                costPriceMinor = costPerSheet,
             )
-        )
+        } else {
+            currentList.add(
+                CartItem(
+                    productId = product.productId,
+                    name = "${product.name} (${lengthFeet} ပေ x ${sheetQty} ချပ်)",
+                    unitPriceMinor = pricePerSheet,
+                    quantity = sheetQty,
+                    lineDiscountMinor = 0,
+                    lineTaxMinor = singleTax * sheetQty,
+                    unitName = "ချပ်",
+                    costPriceMinor = costPerSheet,
+                    isRoofingSheet = true,
+                    roofingLengthFeet = lengthFeet,
+                )
+            )
+        }
 
         _cart.value = currentList
         recalculateTotals(currentList, taxRatePercent, deliveryFee)
     }
 
-    fun updateQuantity(productId: Long, quantity: Long, allProducts: List<ProductEntity>, taxRatePercent: Double, deliveryFee: Long) {
-        updateQuantity(productId, quantity.toDouble(), allProducts, taxRatePercent, deliveryFee)
+    fun updateQuantity(productId: Long, quantity: Long, allProducts: List<ProductEntity>, taxRatePercent: Double, deliveryFee: Long, lineKey: String? = null) {
+        updateQuantity(productId, quantity.toDouble(), allProducts, taxRatePercent, deliveryFee, lineKey)
     }
 
-    fun updateQuantity(productId: Long, quantity: Double, allProducts: List<ProductEntity>, taxRatePercent: Double, deliveryFee: Long) {
+    fun updateQuantity(productId: Long, quantity: Double, allProducts: List<ProductEntity>, taxRatePercent: Double, deliveryFee: Long, lineKey: String? = null) {
         val currentList = _cart.value.toMutableList()
-        val index = currentList.indexOfFirst { it.productId == productId }
+        val index = currentList.indexOfFirst {
+            if (lineKey != null) it.lineKey == lineKey else it.productId == productId
+        }
         if (index >= 0) {
             if (!quantity.isFinite() || quantity <= 0.0) {
                 currentList.removeAt(index)
             } else {
                 val existing = currentList[index]
                 val product = allProducts.find { it.productId == productId }
-                val isWholesale = product != null && product.wholesaleMinQty > 0 && quantity >= product.wholesaleMinQty && product.wholesalePriceMinor > 0
-                val effectivePrice = if (isWholesale) product!!.wholesalePriceMinor else (product?.sellPriceMinor ?: existing.unitPriceMinor)
-                val newTax = ((effectivePrice.toDouble() * quantity * taxRatePercent) / 100.0).roundToLong()
                 val intQty = kotlin.math.ceil(quantity).toLong().coerceAtLeast(1L)
                 val decQty = if (kotlin.math.abs(quantity - kotlin.math.round(quantity)) < 1e-6) null else quantity
-                val newGross = (effectivePrice.toDouble() * quantity).roundToLong()
-                currentList[index] = existing.copy(
-                    quantity = intQty,
-                    quantityDecimal = decQty,
-                    unitPriceMinor = effectivePrice,
-                    lineTaxMinor = newTax,
-                    lineDiscountMinor = existing.lineDiscountMinor.coerceIn(0L, newGross),
-                    isWholesale = isWholesale,
-                )
+                if (existing.isRoofingSheet) {
+                    val lengthFeet = existing.roofingLengthFeet
+                    val effectivePrice = if (product != null && lengthFeet != null) {
+                        try {
+                            Math.multiplyExact(product.sellPriceMinor, lengthFeet)
+                        } catch (_: ArithmeticException) {
+                            existing.unitPriceMinor
+                        }
+                    } else {
+                        existing.unitPriceMinor
+                    }
+                    val newTax = ((effectivePrice.toDouble() * quantity * taxRatePercent) / 100.0).roundToLong()
+                    val newGross = (effectivePrice.toDouble() * quantity).roundToLong()
+                    val baseName = product?.name ?: existing.name.substringBefore(" (")
+                    val updatedName = if (lengthFeet != null) {
+                        "$baseName (${lengthFeet} ပေ x ${com.example.offlinepos.domain.Money.formatQty(quantity)} ချပ်)"
+                    } else {
+                        existing.name
+                    }
+                    currentList[index] = existing.copy(
+                        name = updatedName,
+                        quantity = intQty,
+                        quantityDecimal = decQty,
+                        unitPriceMinor = effectivePrice,
+                        lineTaxMinor = newTax,
+                        lineDiscountMinor = existing.lineDiscountMinor.coerceIn(0L, newGross),
+                        isWholesale = false,
+                    )
+                } else {
+                    val isWholesale = product != null && product.wholesaleMinQty > 0 && quantity >= product.wholesaleMinQty && product.wholesalePriceMinor > 0
+                    val effectivePrice = if (isWholesale) product!!.wholesalePriceMinor else (product?.sellPriceMinor ?: existing.unitPriceMinor)
+                    val newTax = ((effectivePrice.toDouble() * quantity * taxRatePercent) / 100.0).roundToLong()
+                    val newGross = (effectivePrice.toDouble() * quantity).roundToLong()
+                    currentList[index] = existing.copy(
+                        quantity = intQty,
+                        quantityDecimal = decQty,
+                        unitPriceMinor = effectivePrice,
+                        lineTaxMinor = newTax,
+                        lineDiscountMinor = existing.lineDiscountMinor.coerceIn(0L, newGross),
+                        isWholesale = isWholesale,
+                    )
+                }
             }
             _cart.value = currentList
             recalculateTotals(currentList, taxRatePercent, deliveryFee)
         }
     }
 
-    fun removeFromCart(productId: Long, taxRatePercent: Double, deliveryFee: Long) {
-        val currentList = _cart.value.filter { it.productId != productId }
+    fun removeFromCart(productId: Long, taxRatePercent: Double, deliveryFee: Long, lineKey: String? = null) {
+        val currentList = if (lineKey != null) {
+            _cart.value.filter { it.lineKey != lineKey }
+        } else {
+            _cart.value.filter { it.productId != productId }
+        }
         _cart.value = currentList
         recalculateTotals(currentList, taxRatePercent, deliveryFee)
     }
@@ -213,9 +274,11 @@ class CartManager {
         _cartTotals.value = CartTotals(0, 0, 0, 0, 0)
     }
 
-    fun applyLineDiscount(productId: Long, discountMinor: Long, taxRatePercent: Double, deliveryFee: Long) {
+    fun applyLineDiscount(productId: Long, discountMinor: Long, taxRatePercent: Double, deliveryFee: Long, lineKey: String? = null) {
         val currentList = _cart.value.toMutableList()
-        val index = currentList.indexOfFirst { it.productId == productId }
+        val index = currentList.indexOfFirst {
+            if (lineKey != null) it.lineKey == lineKey else it.productId == productId
+        }
         if (index >= 0) {
             val existing = currentList[index]
             val maxDiscount = existing.grossAmountMinor

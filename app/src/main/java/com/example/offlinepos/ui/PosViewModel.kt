@@ -1195,83 +1195,185 @@ class PosViewModel(private val context: Context) : ViewModel() {
     }
 
     /**
-     * Add Roofing Sheet with Length (Feet) × Quantity (Sheets)
+     * Add Roofing Sheet with Length (Feet) × Quantity (Sheets).
+     * Returns null on success, or an error message if validation fails.
      */
-    fun addRoofingSheetToCart(product: ProductEntity, lengthFeet: Long, sheetQty: Long) {
-        if (sheetQty > product.stockQuantity) {
-            setBanner("လက်ကျန်မလုံလောက်ပါ: စုစုပေါင်း ${product.stockQuantity} ချပ်သာ ကျန်ပါသည်")
-            return
+    fun addRoofingSheetToCart(product: ProductEntity, lengthFeet: Long, sheetQty: Long): String? {
+        if (lengthFeet <= 0L) {
+            return "ပေအရှည်ကို ၁ ပေနှင့်အထက် ရွေးချယ်/ရိုက်ထည့်ပါ"
+        }
+        if (sheetQty <= 0L) {
+            return "ချပ်ရေကို ၁ ချပ်နှင့်အထက် ရိုက်ထည့်ပါ"
+        }
+
+        val liveProduct = activeProducts.value.find { it.productId == product.productId } ?: product
+        val availableStock = liveProduct.effectiveStock()
+        val alreadyInCartQty = _cart.value
+            .filter { it.productId == liveProduct.productId }
+            .sumOf { it.effectiveQuantity * it.unitMultiplier.toDouble() }
+        val remainingStock = (availableStock - alreadyInCartQty).coerceAtLeast(0.0)
+
+        if (availableStock <= 0.0) {
+            return "လက်ကျန်မလုံလောက်ပါ: လက်ကျန် 0 ချပ်ဖြစ်နေပါသည် (ပစ္စည်းစာရင်းတွင် Stock-In ထည့်ပါ)"
+        }
+        if (sheetQty.toDouble() > remainingStock + 1e-6) {
+            return if (alreadyInCartQty > 0.0) {
+                "လက်ကျန်မလုံလောက်ပါ: အော်ဒါထဲတွင် ${Money.formatQty(alreadyInCartQty)} ချပ်ရှိပြီးဖြစ်၍ ${Money.formatQty(remainingStock)} ချပ်သာ ထပ်ထည့်နိုင်ပါသည်"
+            } else {
+                "လက်ကျန်မလုံလောက်ပါ: စုစုပေါင်း ${Money.formatQty(availableStock)} ချပ်သာ ကျန်ရှိပါသည်"
+            }
+        }
+
+        val pricePerSheet = try {
+            Math.multiplyExact(liveProduct.sellPriceMinor, lengthFeet)
+        } catch (_: ArithmeticException) {
+            return "ပေအရှည် သို့မဟုတ် ဈေးနှုန်း တွက်ချက်မှု ပမာဏ ကြီးလွန်းနေပါသည်"
+        }
+        try {
+            Math.multiplyExact(pricePerSheet, sheetQty)
+        } catch (_: ArithmeticException) {
+            return "စုစုပေါင်း ကျသင့်ငွေ ပမာဏ ကြီးလွန်းနေပါသည်"
+        }
+        val costPerSheet = try {
+            Math.multiplyExact(liveProduct.costPriceMinor, lengthFeet)
+        } catch (_: ArithmeticException) {
+            liveProduct.costPriceMinor * lengthFeet
         }
 
         val currentList = _cart.value.toMutableList()
-        val pricePerSheet = product.sellPriceMinor * lengthFeet
         val currentTaxRate = _storeProfile.value.taxRatePercent
-        val singleTax = ((pricePerSheet * currentTaxRate) / 100.0).roundToLong()
-        val lineTax = singleTax * sheetQty
-        val lineName = "${product.name} (${lengthFeet} ပေ x ${sheetQty} ချပ်)"
+        val existingIdx = currentList.indexOfFirst {
+            it.productId == liveProduct.productId && it.isRoofingSheet && it.roofingLengthFeet == lengthFeet
+        }
 
-        currentList.add(
-            CartItem(
-                productId = product.productId,
-                name = lineName,
+        if (existingIdx >= 0) {
+            val existing = currentList[existingIdx]
+            val newQty = existing.quantity + sheetQty
+            val lineTax = ((pricePerSheet.toDouble() * newQty * currentTaxRate) / 100.0).roundToLong()
+            currentList[existingIdx] = existing.copy(
+                name = "${liveProduct.name} (${lengthFeet} ပေ x ${newQty} ချပ်)",
                 unitPriceMinor = pricePerSheet,
-                quantity = sheetQty,
-                lineDiscountMinor = 0,
+                quantity = newQty,
                 lineTaxMinor = lineTax,
-                unitName = "ချပ်",
-                costPriceMinor = product.costPriceMinor * lengthFeet,
+                costPriceMinor = costPerSheet,
             )
-        )
+        } else {
+            val lineTax = ((pricePerSheet.toDouble() * sheetQty * currentTaxRate) / 100.0).roundToLong()
+            currentList.add(
+                CartItem(
+                    productId = liveProduct.productId,
+                    name = "${liveProduct.name} (${lengthFeet} ပေ x ${sheetQty} ချပ်)",
+                    unitPriceMinor = pricePerSheet,
+                    quantity = sheetQty,
+                    lineDiscountMinor = 0,
+                    lineTaxMinor = lineTax,
+                    unitName = "ချပ်",
+                    costPriceMinor = costPerSheet,
+                    isRoofingSheet = true,
+                    roofingLengthFeet = lengthFeet,
+                )
+            )
+        }
 
         _cart.value = currentList
         recalculateTotals(currentList)
         dismissRoofingCalculator()
-        setBanner("သွပ်ပြား ($sheetQty ချပ်) ကို အော်ဒါထဲသို့ ထည့်ပြီးပါပြီ")
+        setBanner("သွပ်ပြား (${lengthFeet} ပေ x $sheetQty ချပ်) ကို အော်ဒါထဲသို့ ထည့်ပြီးပါပြီ")
+        return null
     }
 
-    fun updateQuantity(productId: Long, quantity: Long) {
-        updateQuantity(productId, quantity.toDouble())
+    fun updateQuantity(productId: Long, quantity: Long, lineKey: String? = null) {
+        updateQuantity(productId, quantity.toDouble(), lineKey)
     }
 
-    fun updateQuantity(productId: Long, quantity: Double) {
+    fun updateQuantity(productId: Long, quantity: Double, lineKey: String? = null) {
         val currentList = _cart.value.toMutableList()
-        val index = currentList.indexOfFirst { it.productId == productId }
+        val index = currentList.indexOfFirst {
+            if (lineKey != null) it.lineKey == lineKey else it.productId == productId
+        }
         if (index >= 0) {
             if (!quantity.isFinite() || quantity <= 0.0) {
                 currentList.removeAt(index)
             } else {
                 val existing = currentList[index]
                 val product = activeProducts.value.find { it.productId == productId }
-                val isWholesale = product != null && product.wholesaleMinQty > 0 && quantity >= product.wholesaleMinQty && product.wholesalePriceMinor > 0
-                val effectivePrice = if (isWholesale) product!!.wholesalePriceMinor else (product?.sellPriceMinor ?: existing.unitPriceMinor)
-                val currentTaxRate = _storeProfile.value.taxRatePercent
-                val lineTax = ((effectivePrice.toDouble() * quantity * currentTaxRate) / 100.0).roundToLong()
+                if (product != null) {
+                    val otherUsed = currentList.filterIndexed { i, item ->
+                        i != index && item.productId == productId
+                    }.sumOf { it.effectiveQuantity * it.unitMultiplier.toDouble() }
+                    val maxAllowed = (product.effectiveStock() - otherUsed) / existing.unitMultiplier.coerceAtLeast(1L).toDouble()
+                    if (quantity > maxAllowed + 1e-6) {
+                        setBanner("လက်ကျန်မလုံလောက်ပါ: ${Money.formatQty(maxAllowed.coerceAtLeast(0.0))} ${existing.unitName} သာ ကျန်ရှိပါသည်")
+                        return
+                    }
+                }
                 val intQty = kotlin.math.ceil(quantity).toLong().coerceAtLeast(1L)
                 val decQty = if (kotlin.math.abs(quantity - kotlin.math.round(quantity)) < 1e-6) null else quantity
-                val newGross = (effectivePrice.toDouble() * quantity).roundToLong()
-                currentList[index] = existing.copy(
-                    quantity = intQty,
-                    quantityDecimal = decQty,
-                    unitPriceMinor = effectivePrice,
-                    lineTaxMinor = lineTax,
-                    lineDiscountMinor = existing.lineDiscountMinor.coerceIn(0L, newGross),
-                    isWholesale = isWholesale,
-                )
+                val currentTaxRate = _storeProfile.value.taxRatePercent
+
+                if (existing.isRoofingSheet) {
+                    val lengthFeet = existing.roofingLengthFeet
+                    val effectivePrice = if (product != null && lengthFeet != null) {
+                        try {
+                            Math.multiplyExact(product.sellPriceMinor, lengthFeet)
+                        } catch (_: ArithmeticException) {
+                            existing.unitPriceMinor
+                        }
+                    } else {
+                        existing.unitPriceMinor
+                    }
+                    val lineTax = ((effectivePrice.toDouble() * quantity * currentTaxRate) / 100.0).roundToLong()
+                    val newGross = (effectivePrice.toDouble() * quantity).roundToLong()
+                    val baseName = product?.name ?: existing.name.substringBefore(" (")
+                    val updatedName = if (lengthFeet != null) {
+                        "$baseName (${lengthFeet} ပေ x ${Money.formatQty(quantity)} ချပ်)"
+                    } else {
+                        existing.name
+                    }
+                    currentList[index] = existing.copy(
+                        name = updatedName,
+                        quantity = intQty,
+                        quantityDecimal = decQty,
+                        unitPriceMinor = effectivePrice,
+                        lineTaxMinor = lineTax,
+                        lineDiscountMinor = existing.lineDiscountMinor.coerceIn(0L, newGross),
+                        isWholesale = false,
+                    )
+                } else {
+                    val isWholesale = product != null && product.wholesaleMinQty > 0 && quantity >= product.wholesaleMinQty && product.wholesalePriceMinor > 0
+                    val effectivePrice = if (isWholesale) product!!.wholesalePriceMinor else (product?.sellPriceMinor ?: existing.unitPriceMinor)
+                    val lineTax = ((effectivePrice.toDouble() * quantity * currentTaxRate) / 100.0).roundToLong()
+                    val newGross = (effectivePrice.toDouble() * quantity).roundToLong()
+                    currentList[index] = existing.copy(
+                        quantity = intQty,
+                        quantityDecimal = decQty,
+                        unitPriceMinor = effectivePrice,
+                        lineTaxMinor = lineTax,
+                        lineDiscountMinor = existing.lineDiscountMinor.coerceIn(0L, newGross),
+                        isWholesale = isWholesale,
+                    )
+                }
             }
             _cart.value = currentList
             recalculateTotals(currentList)
         }
     }
 
-    fun removeFromCart(productId: Long) {
-        val currentList = _cart.value.filter { it.productId != productId }
+    fun removeFromCart(productId: Long, lineKey: String? = null) {
+        val currentList = if (lineKey != null) {
+            _cart.value.filter { it.lineKey != lineKey }
+        } else {
+            _cart.value.filter { it.productId != productId }
+        }
         _cart.value = currentList
         recalculateTotals(currentList)
     }
 
-    fun applyDiscount(productId: Long, discountAmountMinor: Long) {
+    fun applyDiscount(productId: Long, discountAmountMinor: Long, lineKey: String? = null) {
         val currentList = _cart.value.toMutableList()
-        val index = currentList.indexOfFirst { it.productId == productId }
+        val index = currentList.indexOfFirst {
+            if (lineKey != null) it.lineKey == lineKey else it.productId == productId
+        }
         if (index >= 0) {
             val existing = currentList[index]
             val maxDiscount = existing.grossAmountMinor
@@ -2180,6 +2282,8 @@ class PosViewModel(private val context: Context) : ViewModel() {
                     put("unitName", item.unitName)
                     put("isWholesale", item.isWholesale)
                     put("costPriceMinor", item.costPriceMinor)
+                    put("isRoofingSheet", item.isRoofingSheet)
+                    if (item.roofingLengthFeet != null) put("roofingLengthFeet", item.roofingLengthFeet)
                 }
                 jsonArray.put(obj)
             }
@@ -2211,6 +2315,7 @@ class PosViewModel(private val context: Context) : ViewModel() {
                     val qtyLong = obj.getLong("quantity")
                     val qtyDecRaw = obj.optDouble("quantityDecimal", -1.0)
                     val qtyDec = if (qtyDecRaw > 0.0 && kotlin.math.abs(qtyDecRaw - kotlin.math.round(qtyDecRaw)) >= 1e-6) qtyDecRaw else null
+                    val roofLen = if (obj.has("roofingLengthFeet")) obj.optLong("roofingLengthFeet", 0L).takeIf { it > 0L } else null
                     restoredItems.add(
                         CartItem(
                             productId = obj.getLong("productId"),
@@ -2222,7 +2327,9 @@ class PosViewModel(private val context: Context) : ViewModel() {
                             lineTaxMinor = obj.optLong("lineTaxMinor", 0L),
                             unitName = obj.optString("unitName", "ခု"),
                             isWholesale = obj.optBoolean("isWholesale", false),
-                            costPriceMinor = obj.optLong("costPriceMinor", 0L)
+                            costPriceMinor = obj.optLong("costPriceMinor", 0L),
+                            isRoofingSheet = obj.optBoolean("isRoofingSheet", roofLen != null),
+                            roofingLengthFeet = roofLen,
                         )
                     )
                 }

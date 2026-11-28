@@ -72,9 +72,9 @@ fun CartSheet(
     canApplyDiscount: Boolean,
     taxRatePercent: Double = 0.0,
     customLogoPath: String? = null,
-    onQuantityChange: (productId: Long, qty: Double) -> Unit,
-    onRemoveItem: (productId: Long) -> Unit,
-    onApplyDiscount: (productId: Long, discountMinor: Long) -> Unit,
+    onQuantityChange: (productId: Long, qty: Double, lineKey: String) -> Unit,
+    onRemoveItem: (productId: Long, lineKey: String) -> Unit,
+    onApplyDiscount: (productId: Long, discountMinor: Long, lineKey: String) -> Unit,
     onUpdateTaxRate: ((Double) -> Unit)? = null,
     onApplyPromoCode: ((String) -> Unit)? = null,
     onToggleWholesale: ((productId: Long) -> Unit)? = null,
@@ -184,7 +184,7 @@ fun CartSheet(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(items, key = { it.productId }) { item ->
+                        items(items, key = { it.lineKey }) { item ->
                             CartItemRow(
                                 item = item,
                                 canApplyDiscount = canApplyDiscount,
@@ -192,7 +192,7 @@ fun CartSheet(
                                     if (qty <= 0.0) {
                                         itemToRemove = item
                                     } else {
-                                        onQuantityChange(item.productId, qty)
+                                        onQuantityChange(item.productId, qty, item.lineKey)
                                     }
                                 },
                                 onRemove = { itemToRemove = item },
@@ -338,7 +338,7 @@ fun CartSheet(
                 Button(
                     onClick = {
                         val amount = discountInput.toLongOrNull() ?: 0L
-                        onApplyDiscount(item.productId, amount)
+                        onApplyDiscount(item.productId, amount, item.lineKey)
                         discountTargetItem = null
                     },
                     modifier = Modifier.testTag("apply_discount_confirm_button")
@@ -448,10 +448,10 @@ fun CartSheet(
                     onClick = {
                         val qty = quantityInput.toDoubleOrNull() ?: -1.0
                         if (qty > 0.0) {
-                            onQuantityChange(item.productId, qty)
+                            onQuantityChange(item.productId, qty, item.lineKey)
                             quantityEditItem = null
                         } else if (qty == 0.0) {
-                            onRemoveItem(item.productId)
+                            onRemoveItem(item.productId, item.lineKey)
                             quantityEditItem = null
                         }
                     },
@@ -492,7 +492,7 @@ fun CartSheet(
             confirmText = "ဖယ်ရှားမည်",
             cancelText = "မလုပ်တော့ပါ",
             onConfirm = {
-                onRemoveItem(item.productId)
+                onRemoveItem(item.productId, item.lineKey)
                 itemToRemove = null
             },
             onDismiss = { itemToRemove = null }
