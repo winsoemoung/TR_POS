@@ -2,16 +2,29 @@ package com.example.offlinepos.ai
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
 import com.example.offlinepos.data.local.ProductEntity
 import com.example.offlinepos.data.local.SaleEntity
 import com.example.offlinepos.ui.StoreConfig
 import com.example.offlinepos.ui.StoreProfile
 import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -20,10 +33,155 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
+import kotlin.math.roundToLong
 
 class AiPosEngine(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("pos_ai_prefs", Context.MODE_PRIVATE)
     private val storeConfig = StoreConfig(context)
+
+    @Volatile
+    var lastCloudDiagnostic: String = "အသင့်ဖြစ်နေပါသည် (Firebase AI Logic)"
+        private set
+
+    private fun createAiLogicModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryModel: GenerativeModel by lazy {
+        // gemini-4-hydrogen defaults to HIGH thinking; ThinkingLevel.LOW keeps latency fast.
+        createAiLogicModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
+    }
+
+    private val fallbackModel: GenerativeModel by lazy {
+        createAiLogicModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back to $FALLBACK_MODEL_NAME", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient error; falling back to $FALLBACK_MODEL_NAME", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+    }
+
+    private fun isNetworkConnected(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(false)
+    }
+
+    private fun formatCloudErrorBurmese(e: Throwable?): String {
+        val raw = e?.message.orEmpty()
+        val lower = raw.lowercase()
+        return when {
+            !isNetworkConnected() ->
+                "ဖုန်းတွင် အင်တာနက် (Wi-Fi / Mobile Data) ချိတ်ဆက်မထားပါ။"
+            "app check" in lower || "403" in lower || "attestation" in lower ->
+                "Firebase App Check / Permission (HTTP 403) မအောင်မြင်ပါ — Firebase Console > App Check တွင် Debug Token သို့မဟုတ် reCAPTCHA Key နှင့် Firebase AI Logic API ဖွင့်ထားမှုကို စစ်ဆေးပါ။ ($raw)"
+            "api has not been used" in lower || "not enabled" in lower || "vertex" in lower ->
+                "Firebase AI Logic API ကို Firebase Console ('fir-winsoe') တွင် မဖွင့်ရသေးပါ။ ($raw)"
+            e is TimeoutCancellationException || e is RequestTimeoutException ->
+                "Cloud AI ချိတ်ဆက်မှု အချိန်ကျော် (Timeout) ဖြစ်သွားပါသည်။"
+            raw.isNotBlank() ->
+                "Cloud AI အမှား: $raw"
+            else ->
+                "Cloud AI ချိတ်ဆက်၍ မရပါ။"
+        }
+    }
+
+    suspend fun testCloudAiConnection(): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (!isNetworkConnected()) {
+            val msg = "ဖုန်းတွင် အင်တာနက် (Wi-Fi / Mobile Data) ချိတ်ဆက်မထားပါ။"
+            lastCloudDiagnostic = msg
+            return@withContext false to msg
+        }
+
+        try {
+            val buffer = StringBuilder()
+            runWithFallback { model ->
+                model.generateContentStream("Reply with OK only.").collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
+                }
+            }
+            if (buffer.isNotBlank()) {
+                val msg = "Firebase AI Logic ($PRIMARY_MODEL_NAME) ချိတ်ဆက်မှု အောင်မြင်ပါသည်။"
+                lastCloudDiagnostic = msg
+                return@withContext true to msg
+            }
+        } catch (e: CancellationException) {
+            if (e !is TimeoutCancellationException) throw e
+            val msg = formatCloudErrorBurmese(e)
+            lastCloudDiagnostic = msg
+            return@withContext false to msg
+        } catch (e: Exception) {
+            Log.e(TAG, "Cloud AI connection test failed", e)
+            val errMsg = formatCloudErrorBurmese(e)
+            val apiKey = getApiKey()
+            if (apiKey.isNotBlank()) {
+                try {
+                    val restTest = callGeminiApi(
+                        apiKey = apiKey,
+                        userPrompt = "Reply OK",
+                        dbContext = PosDatabaseContext(emptyList(), emptyList(), storeProfile = storeConfig.getProfile()),
+                        systemPrompt = "Say OK"
+                    )
+                    if (restTest != null) {
+                        val okMsg = "Gemini REST API (Personal Key) ချိတ်ဆက်မှု အောင်မြင်ပါသည်။"
+                        lastCloudDiagnostic = okMsg
+                        return@withContext true to okMsg
+                    }
+                } catch (restErr: Exception) {
+                    val combined = "$errMsg | REST API: ${restErr.message}"
+                    lastCloudDiagnostic = combined
+                    return@withContext false to combined
+                }
+            }
+            lastCloudDiagnostic = errMsg
+            return@withContext false to errMsg
+        }
+        val emptyMsg = "Cloud AI ထံမှ အဖြေပြန်မလာပါ။"
+        lastCloudDiagnostic = emptyMsg
+        false to emptyMsg
+    }
 
     fun getApiKey(): String {
         val saved = prefs.getString("gemini_api_key", "")?.trim() ?: ""
@@ -61,40 +219,60 @@ class AiPosEngine(private val context: Context) {
     ): Pair<String, AiAction?> = withContext(Dispatchers.IO) {
         val systemPrompt = buildDualSystemPrompt(dbContext)
         val combinedPrompt = "$systemPrompt\n\nUser Question/Command: $userPrompt"
+        var cloudFailureReason: String? = null
 
-        // 1. Primary: Use Firebase AI Logic (gemini-3.8-flash) via App Check (Zero-key cloud AI)
-        try {
-            val model = Firebase.ai.generativeModel("gemini-3.8-flash")
-            val response = withTimeout(45_000L) {
-                model.generateContent(combinedPrompt)
-            }
-            val text = response.text
-            if (!text.isNullOrBlank()) {
-                val parsed = parseAiResponse(text, dbContext.products)
-                return@withContext parsed
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            if (e !is kotlinx.coroutines.TimeoutCancellationException) throw e
-            Log.w("AiPosEngine", "Firebase AI Logic inference timed out after 45s")
-        } catch (e: Exception) {
-            Log.w("AiPosEngine", "Firebase AI Logic inference notice: ${e.message}")
-        }
-
-        // 2. Secondary: If Firebase AI Logic failed or custom key exists, call Gemini REST API
-        val apiKey = getApiKey()
-        if (apiKey.isNotBlank()) {
+        if (!isNetworkConnected()) {
+            cloudFailureReason = "ဖုန်းတွင် အင်တာနက် (Wi-Fi / Mobile Data) ချိတ်ဆက်မထားပါ။"
+            lastCloudDiagnostic = cloudFailureReason
+        } else {
+            // 1. Primary: Firebase AI Logic (gemini-4-hydrogen LOW -> gemini-3.5-flash-lite MINIMAL failover)
             try {
-                val result = callGeminiApi(apiKey, userPrompt, dbContext, systemPrompt)
-                if (result != null) {
-                    return@withContext result
+                val text = runWithFallback { model ->
+                    val accumulated = StringBuilder()
+                    model.generateContentStream(combinedPrompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            accumulated.append(delta)
+                        }
+                    }
+                    accumulated.toString()
                 }
+                if (text.isNotBlank()) {
+                    lastCloudDiagnostic = "Firebase AI Logic ($PRIMARY_MODEL_NAME) ချိတ်ဆက်ပြီး"
+                    return@withContext parseAiResponse(text, dbContext.products)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG, "Firebase AI Logic timed out after fallback", e)
+                cloudFailureReason = formatCloudErrorBurmese(e)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.w("AiPosEngine", "Direct Gemini REST API notice: ${e.message}")
+                Log.e(TAG, "Firebase AI Logic inference failed", e)
+                cloudFailureReason = formatCloudErrorBurmese(e)
+            }
+
+            // 2. Secondary: Optional personal Gemini API key configured by user in AI Settings
+            val apiKey = getApiKey()
+            if (apiKey.isNotBlank()) {
+                try {
+                    val result = callGeminiApi(apiKey, userPrompt, dbContext, systemPrompt)
+                    if (result != null) {
+                        lastCloudDiagnostic = "Gemini API Key ချိတ်ဆက်ပြီး"
+                        return@withContext result
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Direct Gemini REST API failed", e)
+                    cloudFailureReason = listOfNotNull(cloudFailureReason, "REST API: ${e.message}").joinToString(" | ")
+                }
+            }
+
+            if (cloudFailureReason != null) {
+                lastCloudDiagnostic = cloudFailureReason
             }
         }
 
         // 3. Fallback: Offline Intelligent POS Assistant & Conversational Engine
-        processOfflineNlpCommand(userPrompt, dbContext)
+        processOfflineNlpCommand(userPrompt, dbContext, cloudFailureReason)
     }
 
     suspend fun processUserCommand(
@@ -119,9 +297,13 @@ class AiPosEngine(private val context: Context) {
         val sales = dbContext.sales
         val storeProfile = dbContext.storeProfile
 
-        val catalogSummary = products.take(40).joinToString("\n") { p ->
+        val catalogSummary = products.take(80).joinToString("\n") { p ->
             "- ID:${p.productId}, Name:${p.name}, SKU:${p.sku}, Barcode:${p.barcode ?: "-"}, Sell:${p.sellPriceMinor}Ks, Cost:${p.costPriceMinor}Ks, Stock:${p.stockQuantity} ${p.unitName}, Cat:${p.category}"
         }
+        val skuPrefixSummary = detectSkuPrefixes(products)
+            .take(15)
+            .joinToString(", ") { (prefix, count) -> "$prefix ($count items)" }
+            .ifBlank { "None" }
         val lowStockSummary = if (dbContext.lowStockProducts.isNotEmpty()) {
             dbContext.lowStockProducts.take(15).joinToString("\n") { p ->
                 "• ${p.name} (SKU: ${p.sku}): လက်ကျန် ${p.stockQuantity} ${p.unitName} (သတိပေးလက်ကျန်: ${p.lowStockThreshold})"
@@ -187,16 +369,17 @@ class AiPosEngine(private val context: Context) {
             - Peak Categories: Cement/Steel in Dry season (Nov-Jan), Roofing/Sealant in Pre-monsoon (Apr-May), Paint in Festival season (Sep-Oct).
 
             Active Promo Codes: $promoSummary
+            SKU Prefix Groups: $skuPrefixSummary
 
             Sample Product Catalog:
             $catalogSummary
             ==================================
 
             POS SUPERUSER ACTIONS:
-            - When the user asks you to perform an actionable store change (e.g., add new product, update price, modify SKU/barcode, adjust stock, set tax rate, add promo code, replace category, or run a database script), write a clear explanation in Myanmar AND append a JSON action block enclosed in ```json and ``` at the end:
+            - When the user asks you to perform an actionable store change (e.g., add new product, update price, batch adjust prices by SKU prefix/category/amount/percent, modify SKU/barcode, adjust stock, set tax rate, add promo code, replace category, or run a database script), write a clear explanation in Myanmar AND append a JSON action block enclosed in ```json and ``` at the end:
             ```json
             {
-              "action": "ADD_PRODUCT" | "REPLACE_PRODUCT_CODE" | "UPDATE_SKU" | "UPDATE_BARCODE" | "BATCH_REPLACE_PREFIX" | "UPDATE_PRICE" | "BATCH_ADJUST_PRICE_PERCENT" | "ADJUST_STOCK" | "SET_TAX_RATE" | "ADD_PROMO_CODE" | "REPLACE_PROMO_CODE" | "EXECUTE_DYNAMIC_CODE" | "UPDATE_STORE_PROFILE" | "BATCH_REPLACE_CATEGORY",
+              "action": "ADD_PRODUCT" | "REPLACE_PRODUCT_CODE" | "UPDATE_SKU" | "UPDATE_BARCODE" | "BATCH_REPLACE_PREFIX" | "UPDATE_PRICE" | "BATCH_ADJUST_PRICE_PERCENT" | "BATCH_ADJUST_PRICE_AMOUNT" | "ADJUST_STOCK" | "SET_TAX_RATE" | "ADD_PROMO_CODE" | "REPLACE_PROMO_CODE" | "EXECUTE_DYNAMIC_CODE" | "UPDATE_STORE_PROFILE" | "BATCH_REPLACE_CATEGORY",
               "summary": "Short summary of the action in Burmese",
               "data": {
                 // For ADD_PRODUCT: "name": "...", "sku": "...", "barcode": "...", "category": "...", "sellPrice": 15000, "costPrice": 12000, "stock": 50
@@ -205,7 +388,8 @@ class AiPosEngine(private val context: Context) {
                 // For UPDATE_BARCODE: "productId": 123, "productName": "...", "newBarcode": "..."
                 // For BATCH_REPLACE_PREFIX: "oldPrefix": "...", "newPrefix": "787-"
                 // For UPDATE_PRICE: "productId": 123, "productName": "...", "newPrice": 16000
-                // For BATCH_ADJUST_PRICE_PERCENT: "categoryOrKeyword": "pvc", "percentIncrease": 5.0
+                // For BATCH_ADJUST_PRICE_PERCENT: "filterMode": "SKU_PREFIX" | "CATEGORY" | "KEYWORD" | "ALL", "categoryOrKeyword": "sup", "percentIncrease": 5.0 (negative to decrease)
+                // For BATCH_ADJUST_PRICE_AMOUNT: "filterMode": "SKU_PREFIX" | "CATEGORY" | "KEYWORD" | "ALL", "targetValue": "sup", "amountDelta": 200 (negative to decrease)
                 // For ADJUST_STOCK: "productId": 123, "productName": "...", "adjustment": 20
                 // For SET_TAX_RATE: "taxRate": 7.0
                 // For ADD_PROMO_CODE: "code": "787VIP", "discountPercent": 10.0, "description": "..."
@@ -226,13 +410,13 @@ class AiPosEngine(private val context: Context) {
         dbContext: PosDatabaseContext,
         systemPrompt: String,
     ): Pair<String, AiAction?>? {
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=$apiKey"
+        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$FALLBACK_MODEL_NAME:generateContent?key=$apiKey"
         val url = URL(endpoint)
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             setRequestProperty("Content-Type", "application/json")
-            connectTimeout = 60000
-            readTimeout = 60000
+            connectTimeout = 25000
+            readTimeout = 35000
             doOutput = true
             doInput = true
         }
@@ -264,8 +448,10 @@ class AiPosEngine(private val context: Context) {
             val fullText = parts?.optJSONObject(0)?.optString("text") ?: return null
 
             return parseAiResponse(fullText, dbContext.products)
+        } else {
+            val errBody = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText() } }.getOrNull().orEmpty()
+            error("HTTP $responseCode ${errBody.take(180)}")
         }
-        return null
     }
 
     private fun parseAiResponse(fullText: String, products: List<ProductEntity>): Pair<String, AiAction?> {
@@ -352,19 +538,48 @@ class AiPosEngine(private val context: Context) {
                         } else null
                     }
                     "BATCH_ADJUST_PRICE_PERCENT" -> {
-                        val keyword = data.optString("categoryOrKeyword", data.optString("keyword", "pvc")).trim()
-                        val percent = data.optDouble("percentIncrease", 5.0)
-                        val matched = products.filter { p ->
-                            keyword.isBlank() || keyword.equals("all", ignoreCase = true) || keyword.equals("အားလုံး", ignoreCase = true) ||
-                            p.name.contains(keyword, ignoreCase = true) || p.category.contains(keyword, ignoreCase = true)
+                        val keyword = data.optString("categoryOrKeyword", data.optString("keyword", data.optString("targetValue", "pvc"))).trim()
+                        val modeStr = data.optString("filterMode", "").trim()
+                        val mode = runCatching { BatchFilterMode.valueOf(modeStr) }.getOrElse {
+                            if (products.any { it.sku.trim().startsWith(keyword, ignoreCase = true) } &&
+                                products.none { it.category.equals(keyword, ignoreCase = true) }
+                            ) {
+                                BatchFilterMode.SKU_PREFIX
+                            } else {
+                                BatchFilterMode.KEYWORD
+                            }
                         }
+                        val percent = data.optDouble("percentIncrease", 5.0)
+                        val matched = filterProductsForBatch(products, mode, keyword)
+                        val signPrefix = if (percent >= 0) "+" else ""
                         val samples = matched.take(5).map { p ->
-                            val newP = (p.sellPriceMinor * (1.0 + percent / 100.0)).toLong()
-                            "• ${p.name}: %,d Ks ➔ %,d Ks (+%.1f%%)".format(p.sellPriceMinor, newP, percent)
+                            val newP = (p.sellPriceMinor * (1.0 + percent / 100.0)).roundToLong().coerceAtLeast(0L)
+                            "• [${p.sku}] ${p.name}: %,d Ks ➔ %,d Ks (%s%.1f%%)".format(p.sellPriceMinor, newP, signPrefix, percent)
                         }
                         AiActionType.BatchAdjustPriceByPercent(
                             targetKeywordOrCategory = keyword.ifBlank { "ပစ္စည်းများ" },
                             percentIncrease = percent,
+                            matchedProductCount = matched.size,
+                            affectedProductIds = matched.map { it.productId },
+                            sampleAdjustments = samples,
+                            filterMode = mode.name,
+                        )
+                    }
+                    "BATCH_ADJUST_PRICE_AMOUNT" -> {
+                        val target = data.optString("targetValue", data.optString("categoryOrKeyword", data.optString("skuPrefix", ""))).trim()
+                        val modeStr = data.optString("filterMode", "SKU_PREFIX").trim()
+                        val mode = runCatching { BatchFilterMode.valueOf(modeStr) }.getOrDefault(BatchFilterMode.SKU_PREFIX)
+                        val delta = data.optLong("amountDelta", 0L)
+                        val matched = filterProductsForBatch(products, mode, target)
+                        val signPrefix = if (delta >= 0) "+" else ""
+                        val samples = matched.take(5).map { p ->
+                            val newP = (p.sellPriceMinor + delta).coerceAtLeast(0L)
+                            "• [${p.sku}] ${p.name}: %,d Ks ➔ %,d Ks (%s%,d Ks)".format(p.sellPriceMinor, newP, signPrefix, delta)
+                        }
+                        AiActionType.BatchAdjustPriceByAmount(
+                            targetFilterValue = target.ifBlank { "ပစ္စည်းအားလုံး" },
+                            filterMode = mode.name,
+                            amountDeltaMinor = delta,
                             matchedProductCount = matched.size,
                             affectedProductIds = matched.map { it.productId },
                             sampleAdjustments = samples,
@@ -446,11 +661,13 @@ class AiPosEngine(private val context: Context) {
     internal fun processOfflineNlpCommand(
         prompt: String,
         dbContext: PosDatabaseContext,
+        cloudFailureReason: String? = null,
     ): Pair<String, AiAction?> {
         val products = dbContext.products
         val sales = dbContext.sales
         val storeProfile = dbContext.storeProfile
-        val lower = prompt.lowercase()
+        val normalizedPrompt = normalizeDigits(prompt)
+        val lower = normalizedPrompt.lowercase().replace("စျ", "ဈ")
 
         // BI-1. 1st and 15th of month Business Intelligence report
         if (lower.contains("၁ ရက်") || lower.contains("၁၅ ရက်") || lower.contains("bi") || lower.contains("စီးပွားရေး သုံးသပ်") || lower.contains("သုံးသပ်ချက် အစီရင်ခံစာ") || lower.contains("insights")) {
@@ -517,80 +734,9 @@ class AiPosEngine(private val context: Context) {
             )
         }
 
-        // BBB. Batch Price Percent Increase (e.g. "pvc များအားလုံး 5% စျေးပေါင်းထည့်ရန်", "pvc 5% စျေးတက်ပါ", "ဘိလပ်မြေ 10% စျေးတိုးမည်")
-        val percentRegex = "([0-9]+(?:\\.[0-9]+)?)\\s*(?:%|ရာခိုင်နှုန်း|percent)".toRegex()
-        val percentMatch = percentRegex.find(prompt)
-        val isPriceIncreaseIntent = (lower.contains("စျေးပေါင်း") || lower.contains("ဈေးပေါင်း") ||
-                lower.contains("စျေးတက်") || lower.contains("ဈေးတက်") ||
-                lower.contains("စျေးတိုး") || lower.contains("ဈေးတိုး") ||
-                lower.contains("စျေးတင်") || lower.contains("ဈေးတင်") ||
-                lower.contains("စျေးနှုန်း တိုး") || lower.contains("ဈေးနှုန်း တိုး") ||
-                lower.contains("price increase") || lower.contains("add price") ||
-                (lower.contains("စျေး") && lower.contains("ပေါင်း")) ||
-                (lower.contains("ဈေး") && lower.contains("ပေါင်း")))
-
-        if (percentMatch != null && isPriceIncreaseIntent) {
-            val percentIncrease = percentMatch.groupValues[1].toDoubleOrNull() ?: 5.0
-
-            val possibleKeywords = listOf(
-                "pvc", "ပိုက်", "ဘိလပ်မြေ", "သွပ်ပြား", "သံချောင်း", "ဆေးသုတ်", "သံမှို", "ကွန်ကရစ်မှို", "အိမ်သုတ်ဆေး",
-                "မိုးကာစ", "သံကြိုး", "သံပိုက်", "ရေပိုက်", "ဘိလပ်မြေဖြူ"
-            )
-            var targetKeyword = possibleKeywords.firstOrNull { lower.contains(it) } ?: ""
-
-            if (targetKeyword.isBlank()) {
-                val catMatch = dbContext.categories.firstOrNull { lower.contains(it.lowercase()) }
-                if (catMatch != null) {
-                    targetKeyword = catMatch
-                } else {
-                    val wordBeforeMyar = "([a-zA-Z0-9က-အ]+)\\s*(?:များ|အားလုံး)".toRegex().find(prompt)
-                    targetKeyword = wordBeforeMyar?.groupValues?.get(1)?.trim() ?: "အားလုံး"
-                }
-            }
-
-            val matchedProducts = products.filter { p ->
-                targetKeyword.isBlank() || targetKeyword == "အားလုံး" || targetKeyword.equals("all", ignoreCase = true) ||
-                p.name.contains(targetKeyword, ignoreCase = true) || p.category.contains(targetKeyword, ignoreCase = true)
-            }
-
-            if (matchedProducts.isNotEmpty()) {
-                val samples = matchedProducts.take(5).map { p ->
-                    val newPrice = kotlin.math.round((p.sellPriceMinor * (1.0 + percentIncrease / 100.0))).toLong()
-                    "• ${p.name}: %,d Ks ➔ %,d Ks (+%.1f%%)".format(p.sellPriceMinor, newPrice, percentIncrease)
-                }
-
-                val action = AiAction(
-                    id = UUID.randomUUID().toString(),
-                    summary = "'$targetKeyword' ပစ္စည်း ${matchedProducts.size} မျိုးအား +${percentIncrease}% စျေးနှုန်း ပေါင်းထည့်ပြင်ဆင်ခြင်း",
-                    type = AiActionType.BatchAdjustPriceByPercent(
-                        targetKeywordOrCategory = targetKeyword,
-                        percentIncrease = percentIncrease,
-                        matchedProductCount = matchedProducts.size,
-                        affectedProductIds = matchedProducts.map { it.productId },
-                        sampleAdjustments = samples,
-                    ),
-                    privilegeLevel = "AI_SUPERUSER",
-                )
-
-                val responseMessage = buildString {
-                    appendLine("📈 **AI စနစ်မှ '$targetKeyword' နှင့် သက်ဆိုင်သော ကုန်ပစ္စည်း ${matchedProducts.size} မျိုးအတွက် +${percentIncrease}% စျေးနှုန်း ပေါင်းထည့်ပြင်ဆင်ပေးရန် အတည်ပြုချက် ထုတ်ပေးထားပါသည်:**")
-                    appendLine()
-                    appendLine("🔍 **စျေးနှုန်း ပြင်ဆင်မည့် နမူနာများ:**")
-                    samples.forEach { appendLine(it) }
-                    if (matchedProducts.size > 5) {
-                        appendLine("• နှင့် အခြား သက်ဆိုင်ရာပစ္စည်း ${matchedProducts.size - 5} မျိုး...")
-                    }
-                    appendLine()
-                    appendLine("💡 အောက်ပါ **'အမိန့်ကို လုပ်ဆောင်မည်'** ခလုတ်ကို နှိပ်လိုက်ပါက စနစ်အတွင်းရှိ အဆိုပါ ပစ္စည်းများ အားလုံး၏ မူရင်းရောင်းစျေးပေါ်တွင် နောက်ထပ် ${percentIncrease}% အလိုအလျောက် ပေါင်းထည့်ပေးမည် ဖြစ်ပါသည်။")
-                }
-
-                return Pair(responseMessage.trim(), action)
-            } else {
-                return Pair(
-                    "တောင်းပန်ပါသည်၊ စနစ်အတွင်း '$targetKeyword' နှင့် ကိုက်ညီသော ကုန်ပစ္စည်း ရှာမတွေ့ပါ။ ပစ္စည်းအမည် သို့မဟုတ် အမျိုးအစား မှန်ကန်မှု ရှိမရှိ စစ်ဆေးပေးပါ (ဥပမာ- pvc, ဘိလပ်မြေ, သံချောင်း)။",
-                    null
-                )
-            }
+        // BBB. Batch Price Adjustment (both % and fixed Ks amount, supporting SKU prefix, category, keyword, and Myanmar digits)
+        tryParseBatchPriceCommand(prompt = prompt, products = products, categories = dbContext.categories)?.let {
+            return it
         }
 
         // 1. Promo Code Addition (e.g. "promo code ထည့်", "ကူပွန် code ထည့်", "code 787VIP ၁၀% ထည့်")
@@ -782,13 +928,16 @@ class AiPosEngine(private val context: Context) {
             )
         }
 
-        // 8. Price Update (e.g. "ဈေး ပြင်", "ဈေးနှုန်း", "price")
-        if (lower.contains("ဈေး") || lower.contains("စျေး") || lower.contains("price")) {
-            val matchedProduct = products.find { prompt.contains(it.name.take(4)) } ?: products.firstOrNull()
-            val priceMatch = "([0-9]{3,7})".toRegex().find(prompt)
-            val newPrice = priceMatch?.value?.toLongOrNull() ?: ((matchedProduct?.sellPriceMinor ?: 10000L) + 1000L)
+        // 8. Price Update (single product exact price, e.g. "သံချောင်း ဈေးနှုန်း 16000 ပြင်ပါ")
+        if (lower.contains("ဈေး") || lower.contains("price")) {
+            val matchedProduct = products.find { p ->
+                (p.name.isNotBlank() && normalizedPrompt.contains(p.name.take(4), ignoreCase = true)) ||
+                    (p.sku.isNotBlank() && normalizedPrompt.contains(p.sku, ignoreCase = true))
+            }
+            val priceMatch = "([0-9]{2,8})".toRegex().find(normalizedPrompt)
+            val newPrice = priceMatch?.value?.toLongOrNull()
 
-            if (matchedProduct != null) {
+            if (matchedProduct != null && newPrice != null) {
                 val action = AiAction(
                     id = UUID.randomUUID().toString(),
                     summary = "'${matchedProduct.name}' ၏ ဈေးနှုန်းကို ${"%,d".format(newPrice)} Ks သို့ ပြင်ဆင်ခြင်း",
@@ -1065,26 +1214,342 @@ class AiPosEngine(private val context: Context) {
         }
 
         // Default General Guidance for unknown offline queries
+        val statusHeader = if (!cloudFailureReason.isNullOrBlank()) {
+            "⚠️ **Cloud AI ချိတ်ဆက်မှု အခြေအနေ:** $cloudFailureReason"
+        } else {
+            "🤖 **787 POS • Google Gemini Assistant (Offline Mode)**"
+        }
         return Pair(
             """
-            🤖 **787 POS • Google Gemini Assistant (Offline Mode)**
+            $statusHeader
 
-            လက်ရှိတွင် အင်တာနက် ချိတ်ဆက်မှု မရှိသေးသောကြောင့် Offline မုဒ်ဖြင့် အလုပ်လုပ်နေပါသည်။
-
-            💡 **အင်တာနက် ဖွင့်ထားပါက (Online):**
-            Google Gemini 3.8 Flash မှတစ်ဆင့် ယခု Gemini App တွင် သုံးနေသကဲ့သို့ မည်သည့် အထွေထွေ ဗဟုသုတ၊ မေးခွန်းများ၊ စီးပွားရေး အကြံဉာဏ်များကိုမဆို လွတ်လပ်စွာ မေးမြန်းစုံစမ်းနိုင်ပါသည်။
-
-            📦 **လက်ရှိ Offline တွင်လည်း အောက်ပါ POS လုပ်ဆောင်ချက်များကို ချက်ချင်း အသုံးပြုနိုင်ပါသည်:**
+            📦 **Offline POS Copilot ဖြင့် အောက်ပါ အမိန့်များကို အင်တာနက်မလိုဘဲ ချက်ချင်း သုံးနိုင်ပါသည်:**
+            • "sup ၂၀၀ စျေးတက်ပါ" (သို့) "sup 500 စျေးလျှော့ပါ"
+            • "sup 10% စျေးတက်ပါ" (သို့) "pvc များအားလုံး 5% စျေးပေါင်းထည့်ပါ"
             • "📊 အရောင်းရဆုံး ပစ္စည်းများ"
             • "⚠️ လက်ကျန်နည်းနေသော ပစ္စည်းများ"
             • "💰 စုစုပေါင်း အရောင်းရငွေ"
             • "📈 ဒီနေ့ အရောင်းစာရင်း"
             • "👥 အကြွေးကျန် Customer စာရင်း"
-            • "📦 [ပစ္စည်းအမည်] လက်ကျန် ဘယ်လောက်ရှိလဲ"
-            • "🏷️ [ပစ္စည်းအမည်] ဈေးနှုန်းကို [ဈေးနှုန်း] ပြင်ပါ"
-            • "➕ Code အသစ် [Code] ဖြင့် [ပစ္စည်း] [ဈေးနှုန်း] စာရင်းထဲ ထည့်ပါ"
+            • "🏷️ [ပစ္စည်းအမည်] ဈေးနှုန်း [ဈေးနှုန်း] ပြင်ပါ"
+
+            💡 အသုတ်လိုက် စျေးပြင်ရန် အပေါ်ရှိ **"🏷️ အသုတ်လိုက် စျေးပြင်မည်"** ခလုတ်ကိုလည်း နှိပ်၍ သုံးနိုင်ပါသည်။
             """.trimIndent(),
             null
         )
+    }
+
+    companion object {
+        private const val TAG = "AiPosEngine"
+        private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+        private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+        private const val PRIMARY_TIMEOUT_MS = 25_000L
+        private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+        private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+        private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+        private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+            "unavailable",
+            "overloaded",
+            "high demand",
+            "resource exhausted",
+            "resource_exhausted",
+            "quota",
+            "rate limit",
+            "too many requests",
+            "deadline exceeded",
+        )
+
+        private val SKU_STOP_WORDS = setOf(
+            "sku", "code", "percent", "ks", "mmk", "kyat", "price", "add", "all",
+            "update", "increase", "decrease", "off", "by", "for", "the", "with",
+            "and", "or", "reduce", "raise", "plus", "minus", "bi", "report",
+            "number", "prefix", "sql", "query",
+        )
+
+        fun normalizeDigits(input: String): String {
+            if (input.isEmpty()) return input
+            val sb = StringBuilder(input.length)
+            for (ch in input) {
+                if (ch in '\u1040'..'\u1049') {
+                    sb.append(('0'.code + (ch.code - '\u1040'.code)).toChar())
+                } else {
+                    sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+
+        fun detectSkuPrefixes(products: List<ProductEntity>): List<Pair<String, Int>> {
+            val counts = linkedMapOf<String, Pair<String, Int>>()
+            for (p in products) {
+                val sku = p.sku.trim()
+                if (sku.isBlank()) continue
+                val prefix = when {
+                    sku.contains("-") -> sku.substringBefore("-").trim()
+                    sku.contains("_") -> sku.substringBefore("_").trim()
+                    else -> Regex("^([a-zA-Z]+)").find(sku)?.groupValues?.get(1) ?: sku.take(3)
+                }.trim()
+                if (prefix.length < 2) continue
+                val key = prefix.lowercase()
+                val current = counts[key]
+                if (current == null) {
+                    counts[key] = prefix to 1
+                } else {
+                    counts[key] = current.first to (current.second + 1)
+                }
+            }
+            return counts.values.sortedByDescending { it.second }
+        }
+
+        fun filterProductsForBatch(
+            products: List<ProductEntity>,
+            filterMode: BatchFilterMode,
+            targetValue: String,
+        ): List<ProductEntity> {
+            val target = targetValue.trim()
+            return when (filterMode) {
+                BatchFilterMode.ALL -> products
+                BatchFilterMode.SKU_PREFIX -> {
+                    if (target.isBlank()) emptyList()
+                    else products.filter { it.sku.trim().startsWith(target, ignoreCase = true) }
+                }
+                BatchFilterMode.CATEGORY -> {
+                    if (target.isBlank()) emptyList()
+                    else products.filter {
+                        it.category.trim().equals(target, ignoreCase = true) ||
+                            it.category.contains(target, ignoreCase = true)
+                    }
+                }
+                BatchFilterMode.KEYWORD -> {
+                    if (target.isBlank() || target == "အားလုံး" || target.equals("all", ignoreCase = true)) {
+                        products
+                    } else {
+                        products.filter { p ->
+                            p.name.contains(target, ignoreCase = true) ||
+                                p.category.contains(target, ignoreCase = true) ||
+                                p.sku.trim().startsWith(target, ignoreCase = true) ||
+                                p.sku.contains(target, ignoreCase = true)
+                        }
+                    }
+                }
+            }
+        }
+
+        internal fun tryParseBatchPriceCommand(
+            prompt: String,
+            products: List<ProductEntity>,
+            categories: List<String> = emptyList(),
+        ): Pair<String, AiAction?>? {
+            val normalized = normalizeDigits(prompt).trim()
+            val lower = normalized.lowercase().replace("စျ", "ဈ")
+
+            // Skip unrelated promo / tax commands
+            if (lower.contains("promo") || lower.contains("ကူပွန်") || lower.contains("အခွန်") || lower.contains("tax")) {
+                return null
+            }
+
+            val isDecreaseIntent = lower.contains("ဈေးလျှော့") || lower.contains("ဈေးချ") ||
+                lower.contains("ဈေးနှုတ်") || lower.contains("လျှော့ပေး") || lower.contains("ချပေး") ||
+                lower.contains("price decrease") || lower.contains("reduce price") ||
+                (lower.contains("ဈေး") && (lower.contains("လျှော့") || lower.contains("ချ") || lower.contains("နှုတ်"))) ||
+                Regex("(?:^|\\s)-[0-9]").containsMatchIn(normalized)
+
+            val isIncreaseIntent = lower.contains("ဈေးပေါင်း") || lower.contains("ဈေးတက်") ||
+                lower.contains("ဈေးတိုး") || lower.contains("ဈေးတင်") ||
+                lower.contains("ဈေးနှုန်းတိုး") || lower.contains("ဈေးနှုန်း တိုး") ||
+                lower.contains("တက်ပေး") || lower.contains("တိုးပေး") || lower.contains("ပေါင်းထည့်") ||
+                lower.contains("price increase") || lower.contains("add price") ||
+                (lower.contains("ဈေး") && (lower.contains("တက်") || lower.contains("တိုး") || lower.contains("တင်") || lower.contains("ပေါင်း"))) ||
+                Regex("(?:^|\\s)\\+[0-9]").containsMatchIn(normalized)
+
+            if (!isIncreaseIntent && !isDecreaseIntent) return null
+
+            val percentRegex = Regex("([+-]?[0-9]+(?:\\.[0-9]+)?)\\s*(?:%|ရာခိုင်နှုန်း|percent)")
+            val percentMatch = percentRegex.find(lower)
+
+            val amountMatch = if (percentMatch == null) {
+                Regex("(?:^|\\s)([+-]?[0-9][0-9,]*)\\s*(?:ks|mmk|ကျပ်)\\b").find(lower)
+                    ?: Regex("(?:^|\\s)([+-]?[0-9][0-9,]*)\\s*(?:ဈေး|တက်|တိုး|တင်|ပေါင်း|လျှော့|ချ)").find(lower)
+                    ?: Regex("(?:^|\\s)([+-]?[0-9][0-9,]*)(?=$|\\s)").findAll(normalized).lastOrNull()
+            } else null
+
+            if (percentMatch == null && amountMatch == null) return null
+
+            // Resolve target filter mode + target value
+            var filterMode = BatchFilterMode.KEYWORD
+            var targetValue = ""
+
+            // 1. Explicit "SKU sup" / "Sku နံပါတ် sup"
+            val explicitSkuMatch = Regex(
+                "(?:sku|ကုဒ်|code)\\s*(?:နံပါတ်|number|prefix|ရှေ့စာလုံး)?\\s*[:=]?\\s*([a-zA-Z0-9_-]{2,20})",
+                RegexOption.IGNORE_CASE,
+            ).find(normalized)
+            val explicitCandidate = explicitSkuMatch?.groupValues?.get(1)?.trim().orEmpty()
+            if (explicitCandidate.isNotBlank() && explicitCandidate.lowercase() !in SKU_STOP_WORDS) {
+                filterMode = BatchFilterMode.SKU_PREFIX
+                targetValue = explicitCandidate
+            }
+
+            // 2. Pattern "<prefix> ဖြင့် စ" / "<prefix> နဲ့ စ"
+            if (targetValue.isBlank()) {
+                val startsWithMatch = Regex("([a-zA-Z0-9_-]{2,20})\\s*(?:ဖြင့်\\s*စ|နဲ့\\s*စ)").find(normalized)
+                val cand = startsWithMatch?.groupValues?.get(1)?.trim().orEmpty()
+                if (cand.isNotBlank() && cand.lowercase() !in SKU_STOP_WORDS) {
+                    filterMode = BatchFilterMode.SKU_PREFIX
+                    targetValue = cand
+                }
+            }
+
+            // 3. Alphanumeric tokens matching actual SKUs (e.g., "sup 200 စျေးတက်ပါ")
+            val asciiTokens = Regex("\\b([a-zA-Z][a-zA-Z0-9_-]{1,19})\\b")
+                .findAll(normalized)
+                .map { it.groupValues[1].trim() }
+                .filter { it.lowercase() !in SKU_STOP_WORDS }
+                .toList()
+
+            if (targetValue.isBlank()) {
+                val matchingSkuToken = asciiTokens.firstOrNull { token ->
+                    products.any { it.sku.trim().startsWith(token, ignoreCase = true) }
+                }
+                if (matchingSkuToken != null) {
+                    filterMode = BatchFilterMode.SKU_PREFIX
+                    targetValue = matchingSkuToken
+                }
+            }
+
+            // 4. Known hardware keywords & existing product categories
+            if (targetValue.isBlank()) {
+                val possibleKeywords = listOf(
+                    "pvc", "ပိုက်", "ဘိလပ်မြေ", "သွပ်ပြား", "သွပ်", "သံချောင်း", "ဆေးသုတ်",
+                    "သံမှို", "ကွန်ကရစ်မှို", "အိမ်သုတ်ဆေး", "မိုးကာစ", "သံကြိုး", "သံပိုက်", "ရေပိုက်"
+                )
+                val kw = possibleKeywords.firstOrNull { lower.contains(it) }
+                if (kw != null) {
+                    filterMode = BatchFilterMode.KEYWORD
+                    targetValue = kw
+                } else {
+                    val catMatch = categories.firstOrNull { it.isNotBlank() && lower.contains(it.lowercase()) }
+                        ?: products.map { it.category }.distinct().firstOrNull { it.isNotBlank() && lower.contains(it.lowercase()) }
+                    if (catMatch != null) {
+                        filterMode = BatchFilterMode.CATEGORY
+                        targetValue = catMatch
+                    }
+                }
+            }
+
+            // 5. Fallback: leading ASCII token before price (e.g., "sup" even if no matching SKUs exist yet) or "များ/အားလုံး"
+            if (targetValue.isBlank()) {
+                val firstAscii = asciiTokens.firstOrNull()
+                if (firstAscii != null) {
+                    filterMode = BatchFilterMode.SKU_PREFIX
+                    targetValue = firstAscii
+                } else if (lower.contains("အားလုံး") || lower.contains("all")) {
+                    filterMode = BatchFilterMode.ALL
+                    targetValue = "ပစ္စည်းအားလုံး"
+                } else {
+                    val wordBeforeMyar = Regex("([a-zA-Z0-9\u1000-\u102A]+)\\s*(?:များ|အားလုံး)").find(normalized)
+                    val extracted = wordBeforeMyar?.groupValues?.get(1)?.trim().orEmpty()
+                    if (extracted.isNotBlank()) {
+                        filterMode = BatchFilterMode.KEYWORD
+                        targetValue = extracted
+                    } else {
+                        return null
+                    }
+                }
+            }
+
+            val matchedProducts = filterProductsForBatch(products, filterMode, targetValue)
+            if (matchedProducts.isEmpty()) {
+                val hint = if (filterMode == BatchFilterMode.SKU_PREFIX) {
+                    "စနစ်အတွင်း SKU '$targetValue' ဖြင့် စတင်သော ကုန်ပစ္စည်း ရှာမတွေ့ပါ။ ပစ္စည်းစာရင်းရှိ SKU Prefix မှန်ကန်မှု ရှိမရှိ စစ်ဆေးပါ သို့မဟုတ် အပေါ်ရှိ '🏷️ အသုတ်လိုက် စျေးပြင်မည်' ခလုတ်မှတဆင့် ရွေးချယ်ပြင်ဆင်နိုင်ပါသည်။"
+                } else {
+                    "စနစ်အတွင်း '$targetValue' နှင့် ကိုက်ညီသော ကုန်ပစ္စည်း ရှာမတွေ့ပါ။ ပစ္စည်းအမည်၊ အမျိုးအစား သို့မဟုတ် SKU Prefix မှန်ကန်မှု ရှိမရှိ စစ်ဆေးပေးပါ။"
+                }
+                return Pair(hint, null)
+            }
+
+            // Build Percent or Amount Action
+            if (percentMatch != null) {
+                val rawPercent = percentMatch.groupValues[1].toDoubleOrNull() ?: return null
+                val signedPercent = when {
+                    rawPercent < 0 -> rawPercent
+                    isDecreaseIntent -> -rawPercent
+                    else -> rawPercent
+                }
+                val signStr = if (signedPercent >= 0) "+" else ""
+                val samples = matchedProducts.take(6).map { p ->
+                    val newPrice = (p.sellPriceMinor * (1.0 + signedPercent / 100.0)).roundToLong().coerceAtLeast(0L)
+                    "• [${p.sku}] ${p.name}: %,d Ks ➔ %,d Ks (%s%.1f%%)".format(p.sellPriceMinor, newPrice, signStr, signedPercent)
+                }
+                val verbMm = if (signedPercent >= 0) "တိုးမြှင့်ပြင်ဆင်ခြင်း" else "လျှော့ချပြင်ဆင်ခြင်း"
+                val scopeLabel = if (filterMode == BatchFilterMode.SKU_PREFIX) "SKU '$targetValue*'" else "'$targetValue'"
+                val action = AiAction(
+                    id = UUID.randomUUID().toString(),
+                    summary = "$scopeLabel ပစ္စည်း ${matchedProducts.size} မျိုးအား $signStr${signedPercent}% စျေးနှုန်း $verbMm",
+                    type = AiActionType.BatchAdjustPriceByPercent(
+                        targetKeywordOrCategory = targetValue,
+                        percentIncrease = signedPercent,
+                        matchedProductCount = matchedProducts.size,
+                        affectedProductIds = matchedProducts.map { it.productId },
+                        sampleAdjustments = samples,
+                        filterMode = filterMode.name,
+                    ),
+                    privilegeLevel = "AI_SUPERUSER",
+                )
+                val msg = buildString {
+                    appendLine("📈 **Offline AI စနစ်မှ $scopeLabel နှင့် ကိုက်ညီသော ကုန်ပစ္စည်း ${matchedProducts.size} မျိုးအား $signStr${signedPercent}% စျေးနှုန်း $verbMm အတွက် အတည်ပြုချက် ထုတ်ပေးထားပါသည်:**")
+                    appendLine()
+                    appendLine("🔍 **စျေးနှုန်း ပြင်ဆင်မည့် နမူနာများ:**")
+                    samples.forEach { appendLine(it) }
+                    if (matchedProducts.size > 6) {
+                        appendLine("• နှင့် အခြား သက်ဆိုင်ရာပစ္စည်း ${matchedProducts.size - 6} မျိုး...")
+                    }
+                    appendLine()
+                    appendLine("💡 အောက်ပါ **'အတည်ပြု လုပ်ဆောင်မည်'** ခလုတ်ကို နှိပ်လိုက်ပါက စနစ်ထဲရှိ သက်ဆိုင်ရာ ပစ္စည်းများအားလုံးကို တစ်ပြိုင်နက် စျေးပြင်ပေးပါမည်။")
+                }
+                return Pair(msg.trim(), action)
+            } else {
+                val rawAmount = amountMatch?.groupValues?.get(1)?.replace(",", "")?.toLongOrNull() ?: return null
+                val signedAmount = when {
+                    rawAmount < 0L -> rawAmount
+                    isDecreaseIntent -> -rawAmount
+                    else -> rawAmount
+                }
+                if (signedAmount == 0L) return null
+                val signStr = if (signedAmount >= 0L) "+" else ""
+                val samples = matchedProducts.take(6).map { p ->
+                    val newPrice = (p.sellPriceMinor + signedAmount).coerceAtLeast(0L)
+                    "• [${p.sku}] ${p.name}: %,d Ks ➔ %,d Ks (%s%,d Ks)".format(p.sellPriceMinor, newPrice, signStr, signedAmount)
+                }
+                val verbMm = if (signedAmount >= 0L) "တိုးမြှင့်ပြင်ဆင်ခြင်း" else "လျှော့ချပြင်ဆင်ခြင်း"
+                val scopeLabel = if (filterMode == BatchFilterMode.SKU_PREFIX) "SKU '$targetValue*'" else "'$targetValue'"
+                val action = AiAction(
+                    id = UUID.randomUUID().toString(),
+                    summary = "$scopeLabel ပစ္စည်း ${matchedProducts.size} မျိုးအား $signStr%,d Ks စျေးနှုန်း $verbMm".format(signedAmount),
+                    type = AiActionType.BatchAdjustPriceByAmount(
+                        targetFilterValue = targetValue,
+                        filterMode = filterMode.name,
+                        amountDeltaMinor = signedAmount,
+                        matchedProductCount = matchedProducts.size,
+                        affectedProductIds = matchedProducts.map { it.productId },
+                        sampleAdjustments = samples,
+                    ),
+                    privilegeLevel = "AI_SUPERUSER",
+                )
+                val msg = buildString {
+                    appendLine("🏷️ **Offline AI စနစ်မှ $scopeLabel နှင့် ကိုက်ညီသော ကုန်ပစ္စည်း ${matchedProducts.size} မျိုးအား $signStr%,d Ks စျေးနှုန်း $verbMm အတွက် အတည်ပြုချက် ထုတ်ပေးထားပါသည်:**".format(signedAmount))
+                    appendLine()
+                    appendLine("🔍 **စျေးနှုန်း ပြင်ဆင်မည့် နမူနာများ:**")
+                    samples.forEach { appendLine(it) }
+                    if (matchedProducts.size > 6) {
+                        appendLine("• နှင့် အခြား သက်ဆိုင်ရာပစ္စည်း ${matchedProducts.size - 6} မျိုး...")
+                    }
+                    appendLine()
+                    appendLine("💡 အောက်ပါ **'အတည်ပြု လုပ်ဆောင်မည်'** ခလုတ်ကို နှိပ်လိုက်ပါက စနစ်ထဲရှိ သက်ဆိုင်ရာ ပစ္စည်းများအားလုံးကို တစ်ပြိုင်နက် စျေးပြင်ပေးပါမည်။")
+                }
+                return Pair(msg.trim(), action)
+            }
+        }
     }
 }

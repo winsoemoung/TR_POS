@@ -109,7 +109,24 @@ sealed class AiActionType {
         val matchedProductCount: Int,
         val affectedProductIds: List<Long> = emptyList(),
         val sampleAdjustments: List<String> = emptyList(),
+        val filterMode: String = "KEYWORD",
     ) : AiActionType()
+
+    data class BatchAdjustPriceByAmount(
+        val targetFilterValue: String,
+        val filterMode: String = "SKU_PREFIX",
+        val amountDeltaMinor: Long,
+        val matchedProductCount: Int,
+        val affectedProductIds: List<Long> = emptyList(),
+        val sampleAdjustments: List<String> = emptyList(),
+    ) : AiActionType()
+}
+
+enum class BatchFilterMode(val labelMm: String) {
+    SKU_PREFIX("SKU ရှေ့စာလုံး"),
+    CATEGORY("အမျိုးအစား"),
+    KEYWORD("အမည်/စကားလုံး"),
+    ALL("ပစ္စည်းအားလုံး"),
 }
 
 data class AiAction(

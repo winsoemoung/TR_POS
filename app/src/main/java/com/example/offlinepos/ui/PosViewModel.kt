@@ -822,18 +822,38 @@ class PosViewModel(private val context: Context) : ViewModel() {
                     }
                     is AiActionType.BatchAdjustPriceByPercent -> {
                         val active = activeProducts.value
-                        val keyword = type.targetKeywordOrCategory.trim()
-                        val matched = active.filter { p ->
-                            if (type.affectedProductIds.isNotEmpty()) {
-                                type.affectedProductIds.contains(p.productId)
-                            } else {
-                                keyword.isBlank() || keyword.equals("all", ignoreCase = true) || keyword.equals("အားလုံး", ignoreCase = true) ||
-                                p.name.contains(keyword, ignoreCase = true) || p.category.contains(keyword, ignoreCase = true)
-                            }
+                        val mode = runCatching { com.example.offlinepos.ai.BatchFilterMode.valueOf(type.filterMode) }
+                            .getOrDefault(com.example.offlinepos.ai.BatchFilterMode.KEYWORD)
+                        val matched = if (type.affectedProductIds.isNotEmpty()) {
+                            active.filter { type.affectedProductIds.contains(it.productId) }
+                        } else {
+                            com.example.offlinepos.ai.AiPosEngine.filterProductsForBatch(
+                                products = active,
+                                filterMode = mode,
+                                targetValue = type.targetKeywordOrCategory,
+                            )
                         }
                         val multiplier = 1.0 + (type.percentIncrease / 100.0)
                         matched.forEach { p ->
-                            val newSellPrice = kotlin.math.round(p.sellPriceMinor * multiplier).toLong()
+                            val newSellPrice = kotlin.math.round(p.sellPriceMinor * multiplier).toLong().coerceAtLeast(0L)
+                            db.productDao().updatePrice(p.productId, newSellPrice, now)
+                        }
+                    }
+                    is AiActionType.BatchAdjustPriceByAmount -> {
+                        val active = activeProducts.value
+                        val mode = runCatching { com.example.offlinepos.ai.BatchFilterMode.valueOf(type.filterMode) }
+                            .getOrDefault(com.example.offlinepos.ai.BatchFilterMode.SKU_PREFIX)
+                        val matched = if (type.affectedProductIds.isNotEmpty()) {
+                            active.filter { type.affectedProductIds.contains(it.productId) }
+                        } else {
+                            com.example.offlinepos.ai.AiPosEngine.filterProductsForBatch(
+                                products = active,
+                                filterMode = mode,
+                                targetValue = type.targetFilterValue,
+                            )
+                        }
+                        matched.forEach { p ->
+                            val newSellPrice = (p.sellPriceMinor + type.amountDeltaMinor).coerceAtLeast(0L)
                             db.productDao().updatePrice(p.productId, newSellPrice, now)
                         }
                     }
@@ -958,6 +978,160 @@ class PosViewModel(private val context: Context) : ViewModel() {
     fun setAiAutoExecute(enabled: Boolean) = aiEngine.setAutoExecute(enabled)
     fun isAiSuperuserGranted(): Boolean = storeConfig.isAiSuperuserGranted()
     fun setAiSuperuserGranted(granted: Boolean) = storeConfig.setAiSuperuserGranted(granted)
+    fun getLastCloudAiDiagnostic(): String = aiEngine.lastCloudDiagnostic
+
+    fun testCloudAiConnection(onComplete: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val result = aiEngine.testCloudAiConnection()
+            onComplete(result.first, result.second)
+        }
+    }
+
+    fun applyBatchPriceAdjustment(
+        filterMode: com.example.offlinepos.ai.BatchFilterMode,
+        targetValue: String,
+        isPercent: Boolean,
+        isIncrease: Boolean,
+        rawValue: Double,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> },
+    ) {
+        val active = activeProducts.value
+        val matched = com.example.offlinepos.ai.AiPosEngine.filterProductsForBatch(
+            products = active,
+            filterMode = filterMode,
+            targetValue = targetValue,
+        )
+        if (matched.isEmpty()) {
+            val msg = "ကိုက်ညီသော ကုန်ပစ္စည်း ရှာမတွေ့ပါ"
+            setBanner(msg)
+            onComplete(false, msg)
+            return
+        }
+        if (rawValue <= 0.0) {
+            val msg = "တိုး/လျှော့မည့် နှုန်းထား မှန်ကန်စွာ ထည့်သွင်းပါ"
+            setBanner(msg)
+            onComplete(false, msg)
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val signedSign = if (isIncrease) 1 else -1
+        val scopeLabel = when (filterMode) {
+            com.example.offlinepos.ai.BatchFilterMode.SKU_PREFIX -> "SKU '${targetValue.trim()}*'"
+            com.example.offlinepos.ai.BatchFilterMode.ALL -> "ပစ္စည်းအားလုံး"
+            else -> "'${targetValue.trim()}'"
+        }
+
+        viewModelScope.launch {
+            try {
+                val samples = matched.take(6).map { p ->
+                    val newPrice = if (isPercent) {
+                        val pct = rawValue * signedSign
+                        kotlin.math.round(p.sellPriceMinor * (1.0 + pct / 100.0)).toLong().coerceAtLeast(0L)
+                    } else {
+                        val delta = rawValue.roundToLong() * signedSign
+                        (p.sellPriceMinor + delta).coerceAtLeast(0L)
+                    }
+                    "• [${p.sku}] ${p.name}: %,d Ks ➔ %,d Ks".format(p.sellPriceMinor, newPrice)
+                }
+
+                withContext(Dispatchers.IO) {
+                    matched.forEach { p ->
+                        val newPrice = if (isPercent) {
+                            val pct = rawValue * signedSign
+                            kotlin.math.round(p.sellPriceMinor * (1.0 + pct / 100.0)).toLong().coerceAtLeast(0L)
+                        } else {
+                            val delta = rawValue.roundToLong() * signedSign
+                            (p.sellPriceMinor + delta).coerceAtLeast(0L)
+                        }
+                        db.productDao().updatePrice(p.productId, newPrice, now)
+                    }
+
+                    val actionLabel = if (isPercent) {
+                        val signPrefix = if (isIncrease) "+" else "-"
+                        "$scopeLabel (${matched.size} မျိုး) $signPrefix$rawValue% စျေးပြင်ခြင်း"
+                    } else {
+                        val signPrefix = if (isIncrease) "+" else "-"
+                        "$scopeLabel (${matched.size} မျိုး) $signPrefix%,d Ks စျေးပြင်ခြင်း".format(rawValue.roundToLong())
+                    }
+
+                    db.checkoutDao().insertAudit(
+                        AuditEventEntity(
+                            eventId = UUID.randomUUID().toString(),
+                            actorId = _actor.value.userId,
+                            action = "BATCH_PRICE_ADJUST",
+                            aggregateType = "PRODUCT",
+                            aggregateId = targetValue.trim(),
+                            reason = actionLabel,
+                            approverId = _actor.value.userId,
+                            createdAtEpochMs = now,
+                            payloadHash = "",
+                        )
+                    )
+                }
+
+                val summaryTitle = if (isPercent) {
+                    val signPrefix = if (isIncrease) "+" else "-"
+                    "$scopeLabel ပစ္စည်း ${matched.size} မျိုးအား $signPrefix$rawValue% စျေးပြင်ဆင်ခြင်း"
+                } else {
+                    val signPrefix = if (isIncrease) "+" else "-"
+                    "$scopeLabel ပစ္စည်း ${matched.size} မျိုးအား $signPrefix%,d Ks စျေးပြင်ဆင်ခြင်း".format(rawValue.roundToLong())
+                }
+
+                val actionType = if (isPercent) {
+                    AiActionType.BatchAdjustPriceByPercent(
+                        targetKeywordOrCategory = targetValue.trim().ifBlank { "ပစ္စည်းအားလုံး" },
+                        percentIncrease = rawValue * signedSign,
+                        matchedProductCount = matched.size,
+                        affectedProductIds = matched.map { it.productId },
+                        sampleAdjustments = samples,
+                        filterMode = filterMode.name,
+                    )
+                } else {
+                    AiActionType.BatchAdjustPriceByAmount(
+                        targetFilterValue = targetValue.trim().ifBlank { "ပစ္စည်းအားလုံး" },
+                        filterMode = filterMode.name,
+                        amountDeltaMinor = rawValue.roundToLong() * signedSign,
+                        matchedProductCount = matched.size,
+                        affectedProductIds = matched.map { it.productId },
+                        sampleAdjustments = samples,
+                    )
+                }
+
+                val executedAction = AiAction(
+                    id = UUID.randomUUID().toString(),
+                    summary = summaryTitle,
+                    type = actionType,
+                    isExecuted = true,
+                    privilegeLevel = "USER_BATCH",
+                )
+                val chatSummary = buildString {
+                    appendLine("✅ **$summaryTitle ပြီးစီးပါပြီ**")
+                    appendLine()
+                    samples.forEach { appendLine(it) }
+                    if (matched.size > 6) {
+                        appendLine("• နှင့် အခြား ${matched.size - 6} မျိုး...")
+                    }
+                }.trim()
+                _aiMessages.value = _aiMessages.value + AiChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    sender = MessageSender.AI,
+                    text = chatSummary,
+                    timestampMs = now,
+                    action = executedAction,
+                )
+
+                val bannerMsg = "$summaryTitle အောင်မြင်စွာ ပြင်ဆင်ပြီးပါပြီ"
+                setBanner(bannerMsg)
+                triggerAutoDriveSync("Batch Price ($summaryTitle)")
+                onComplete(true, bannerMsg)
+            } catch (e: Exception) {
+                val err = "စျေးပြင်ဆင်ခြင်း မအောင်မြင်ပါ: ${e.message}"
+                setBanner(err)
+                onComplete(false, err)
+            }
+        }
+    }
 
     fun getPromoCodes(): List<PromoCode> = storeConfig.getPromoCodes()
 

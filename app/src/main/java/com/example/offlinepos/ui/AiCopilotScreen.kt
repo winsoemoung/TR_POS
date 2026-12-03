@@ -22,8 +22,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
@@ -31,12 +33,14 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -48,11 +52,13 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -62,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -97,6 +104,7 @@ fun AiCopilotScreen(
     val actor by viewModel.actor.collectAsState()
     var inputText by remember { mutableStateOf("") }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showBatchPriceDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
@@ -151,7 +159,7 @@ fun AiCopilotScreen(
                                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 ) {
                                     Text(
-                                        text = "3.8 Flash",
+                                        text = "4 Hydrogen",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -254,8 +262,35 @@ fun AiCopilotScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
+                // Quick Batch Price Adjustment Action Bar (SKU Prefix / Category / % / Ks)
+                FilledTonalButton(
+                    onClick = { showBatchPriceDialog = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("open_batch_price_button"),
+                ) {
+                    Icon(
+                        Icons.Default.LocalOffer,
+                        contentDescription = "Batch Price Update",
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "🏷️ SKU ရှေ့စာလုံး / အသုတ်လိုက် စျေးပြင်မည် (% သို့ Ks)",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
                 // Dynamic Category / Suggestion Chips (Both Gemini General AI, BI Insights & POS Copilot)
                 val promptSuggestions = listOf(
+                    "🏷️ sup ၂၀၀ စျေးတက်ပါ",
                     "📈 PVC များ 5% စျေးပေါင်းထည့်ပါ",
                     "📊 ၁ ရက် & ၁၅ ရက် သုံးသပ်ချက် (BI Report)",
                     "📅 ၁၂ လ ရာသီအလိုက် ကြိုတင်လှောင်ရန် စတော့",
@@ -278,6 +313,7 @@ fun AiCopilotScreen(
                             selected = false,
                             onClick = { 
                                 val actualPrompt = when (prompt) {
+                                    "🏷️ sup ၂၀၀ စျေးတက်ပါ" -> "sup ၂၀၀ စျေးတက်ပါ"
                                     "📈 PVC များ 5% စျေးပေါင်းထည့်ပါ" -> "pvc များအားလုံး 5% စျေးပေါင်းထည့်ရန်"
                                     "📊 ၁ ရက် & ၁၅ ရက် သုံးသပ်ချက် (BI Report)" -> "၁ ရက် နှင့် ၁၅ ရက် စီးပွားရေး သုံးသပ်ချက် အစီရင်ခံစာ (BI Report) ထုတ်ပေးပါ။ ရောင်းအကောင်းဆုံး၊ ရောင်းမထွက်သော စတော့နှင့် ပြန်လည်မှာယူရမည့် စာရင်းများကို တွက်ချက်ပြပေးပါ။"
                                     "📅 ၁၂ လ ရာသီအလိုက် ကြိုတင်လှောင်ရန် စတော့" -> "၁၂ လ ရာသီအလိုက် ရောင်းအားနှင့် ကြိုတင်လှောင်ထားသင့်သည့် စတော့ပမာဏ (Annual Demand & Purchase Volume Forecast) ကို လအလိုက် အသေးစိတ် ရှင်းပြပေးပါ။"
@@ -293,7 +329,9 @@ fun AiCopilotScreen(
                                 viewModel.sendAiCommand(actualPrompt) 
                             },
                             label = { Text(prompt, fontSize = 12.sp) },
-                            modifier = Modifier.testTag("category_chip_$prompt"),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("category_chip_$prompt"),
                         )
                     }
                 }
@@ -393,7 +431,7 @@ fun AiCopilotScreen(
                                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
                                     ) {
                                         Text(
-                                            text = "🌐 Gemini 3.8 Flash Online",
+                                            text = "🌐 Gemini 4 Hydrogen Online",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.SemiBold,
@@ -454,6 +492,13 @@ fun AiCopilotScreen(
             AiSettingsDialog(
                 viewModel = viewModel,
                 onDismiss = { showSettingsDialog = false }
+            )
+        }
+
+        if (showBatchPriceDialog) {
+            BatchPriceAdjustDialog(
+                viewModel = viewModel,
+                onDismiss = { showBatchPriceDialog = false }
             )
         }
     }
@@ -682,9 +727,20 @@ fun ChatMessageItem(
                             )
                         }
                         is AiActionType.BatchAdjustPriceByPercent -> {
+                            val signPrefix = if (type.percentIncrease >= 0) "+" else ""
                             Text(
-                                text = "• ပစ်မှတ် ကုန်ပစ္စည်း/အမျိုးအစား: '${type.targetKeywordOrCategory}' (${type.matchedProductCount} မျိုး)\n" +
-                                       "• စျေးနှုန်း တိုးမြှင့်မည့်နှုန်း: +${type.percentIncrease}%\n" +
+                                text = "• ပစ်မှတ် (${type.filterMode}): '${type.targetKeywordOrCategory}' (${type.matchedProductCount} မျိုး)\n" +
+                                       "• စျေးနှုန်း ပြင်ဆင်နှုန်း: $signPrefix${type.percentIncrease}%\n" +
+                                       (if (type.sampleAdjustments.isNotEmpty()) "• စျေးနှုန်းနမူနာများ:\n  " + type.sampleAdjustments.joinToString("\n  ") else ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        is AiActionType.BatchAdjustPriceByAmount -> {
+                            val signPrefix = if (type.amountDeltaMinor >= 0) "+" else ""
+                            Text(
+                                text = "• ပစ်မှတ် (${type.filterMode}): '${type.targetFilterValue}' (${type.matchedProductCount} မျိုး)\n" +
+                                       "• စျေးနှုန်း ပြင်ဆင်ပမာဏ: $signPrefix%,d Ks\n".format(type.amountDeltaMinor) +
                                        (if (type.sampleAdjustments.isNotEmpty()) "• စျေးနှုန်းနမူနာများ:\n  " + type.sampleAdjustments.joinToString("\n  ") else ""),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -722,6 +778,8 @@ fun AiSettingsDialog(
     var apiKeyInput by remember { mutableStateOf(viewModel.getGeminiApiKey()) }
     var autoExecute by remember { mutableStateOf(viewModel.isAiAutoExecute()) }
     var superuserPrivileges by remember { mutableStateOf(viewModel.isAiSuperuserGranted()) }
+    var cloudStatus by remember { mutableStateOf(viewModel.getLastCloudAiDiagnostic()) }
+    var isTestingCloud by remember { mutableStateOf(false) }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -733,7 +791,11 @@ fun AiSettingsDialog(
                 .padding(6.dp)
                 .testTag("ai_settings_dialog")
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -754,29 +816,57 @@ fun AiSettingsDialog(
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.AutoAwesome,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Google Gemini 3.8 Flash (AI Logic)",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Default.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
                             )
-                            Text(
-                                text = "App Check ဖြင့် Cloud AI အလိုအလျောက် ချိတ်ဆက်ထားပါသည်။",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 11.sp
-                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Google Gemini 4 Hydrogen (Firebase AI Logic)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = cloudStatus,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = {
+                                isTestingCloud = true
+                                viewModel.testCloudAiConnection { _, message ->
+                                    cloudStatus = message
+                                    isTestingCloud = false
+                                }
+                            },
+                            enabled = !isTestingCloud,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("test_cloud_ai_button"),
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            if (isTestingCloud) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("ချိတ်ဆက်မှု စစ်ဆေးနေပါသည်...", fontSize = 12.sp)
+                            } else {
+                                Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Cloud AI ချိတ်ဆက်မှု စမ်းသပ်မည်", fontSize = 12.sp)
+                            }
                         }
                     }
                 }
@@ -792,7 +882,7 @@ fun AiSettingsDialog(
                 OutlinedTextField(
                     value = apiKeyInput,
                     onValueChange = { apiKeyInput = it },
-                    placeholder = { Text("AIzaSy... (Gemini 3.8 Flash)", fontSize = 12.sp) },
+                    placeholder = { Text("AIzaSy... (Personal Gemini API Key)", fontSize = 12.sp) },
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Key, contentDescription = null) },
                     modifier = Modifier.fillMaxWidth().testTag("gemini_api_key_input"),
@@ -801,7 +891,7 @@ fun AiSettingsDialog(
 
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "💡 သီးသန့် Gemini API Key ထည့်ထားပါက Backup အဖြစ် သုံးစွဲမည်ဖြစ်ပါသည်။ မထည့်ထားပါကလည်း Firebase AI Logic နှင့် Offline Rule Engine တို့ဖြင့် ချောမွေ့စွာ အလုပ်လုပ်ပါသည်။",
+                    text = "💡 Firebase AI Logic + App Check ဖြင့် Cloud AI အလုပ်လုပ်မည်ဖြစ်ပြီး၊ မိမိကိုယ်ပိုင် API Key ထည့်လိုပါက Backup အဖြစ် ဖြည့်သွင်းနိုင်ပါသည်။",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 11.sp,
