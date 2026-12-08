@@ -496,7 +496,7 @@ object CustomReceiptEscPosGenerator {
         // Customer
         if (template.showCustomerInfo) {
             val cLabel = template.customerLabel.ifBlank { "ဈေးဝယ်သူ" }
-            val cName = receipt.customerName?.ifBlank { null } ?: "MK store"
+            val cName = receipt.customerName?.ifBlank { null } ?: "Walking Customer"
             boldPaint.textAlign = Paint.Align.LEFT
             canvas.drawText("$cLabel: $cName", 14f, currentY, boldPaint)
             currentY += metaSize + 6f + extraLineSpacing

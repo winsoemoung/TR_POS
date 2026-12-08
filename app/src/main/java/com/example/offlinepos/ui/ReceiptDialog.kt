@@ -368,7 +368,7 @@ fun ReceiptDialog(
                             // Customer Line
                             if (currentTemplate.showCustomerInfo) {
                                 val cLabel = currentTemplate.customerLabel.ifBlank { "ဈေးဝယ်သူ" }
-                                val cName = displayReceipt.customerName?.ifBlank { null } ?: "MK store"
+                                val cName = displayReceipt.customerName?.ifBlank { null } ?: "Walking Customer"
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                                     horizontalArrangement = Arrangement.Start

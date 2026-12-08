@@ -176,7 +176,7 @@ fun ReceiptTemplateBuilderDialog(
             timestampEpochMs = System.currentTimeMillis(),
             cashierId = "Admin",
             deviceId = "Device-01",
-            customerName = "MK store",
+            customerName = "Walking Customer",
             voucherNo = "A261107-37416692"
         )
     }

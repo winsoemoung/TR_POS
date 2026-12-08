@@ -336,7 +336,7 @@ fun MainApp(viewModel: PosViewModel) {
             customLogoPath = storeProfile.customLogoPath,
             customers = customers,
             onDismiss = { showCheckoutDialog = false },
-            onConfirm = { method, tendered, customer, splitCash, splitDigital, deliveryFee, pickupStatus, expectedPickupDate, pickupNote ->
+            onConfirm = { method, tendered, customer, splitCash, splitDigital, deliveryFee, pickupStatus, expectedPickupDate, pickupNote, customCustomerName ->
                 viewModel.checkout(
                     paymentMethod = method,
                     tenderedMinor = tendered,
@@ -347,6 +347,7 @@ fun MainApp(viewModel: PosViewModel) {
                     pickupStatus = pickupStatus,
                     expectedPickupDate = expectedPickupDate,
                     pickupNote = pickupNote,
+                    customCustomerName = customCustomerName,
                 ) { success, msg ->
                     if (success) {
                         showCheckoutDialog = false

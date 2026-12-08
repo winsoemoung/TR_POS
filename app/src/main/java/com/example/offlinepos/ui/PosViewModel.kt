@@ -1586,6 +1586,7 @@ class PosViewModel(private val context: Context) : ViewModel() {
         pickupStatus: String = com.example.offlinepos.data.local.PickupStatus.PICKED_UP,
         expectedPickupDate: String? = null,
         pickupNote: String? = null,
+        customCustomerName: String? = null,
         onComplete: (Boolean, String) -> Unit,
     ) {
         val cartItems = _cart.value
@@ -1605,6 +1606,8 @@ class PosViewModel(private val context: Context) : ViewModel() {
             return
         }
 
+        val resolvedCustomerName = selectedCustomer?.name ?: customCustomerName?.trim()?.ifBlank { null }
+
         viewModelScope.launch {
             val paymentRequest = PaymentRequest(
                 method = paymentMethod,
@@ -1616,7 +1619,7 @@ class PosViewModel(private val context: Context) : ViewModel() {
                 pickupStatus = pickupStatus,
                 expectedPickupDate = expectedPickupDate,
                 pickupNote = pickupNote,
-                customerName = selectedCustomer?.name,
+                customerName = resolvedCustomerName,
                 customerId = selectedCustomer?.customerId,
             )
 
@@ -1684,7 +1687,7 @@ class PosViewModel(private val context: Context) : ViewModel() {
                         timestampEpochMs = System.currentTimeMillis(),
                         cashierId = _actor.value.userId,
                         deviceId = deviceId,
-                        customerName = selectedCustomer?.name,
+                        customerName = resolvedCustomerName,
                         splitCashMinor = splitCashMinor,
                         splitDigitalMinor = splitDigitalMinor,
                         voucherNo = autoVoucherNo,

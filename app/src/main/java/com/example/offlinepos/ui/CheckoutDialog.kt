@@ -83,11 +83,13 @@ fun CheckoutDialog(
         pickupStatus: String,
         expectedPickupDate: String?,
         pickupNote: String?,
+        customCustomerName: String?,
     ) -> Unit,
 ) {
     var selectedMethod by remember { mutableStateOf("CASH") } // CASH, KPAY, WAVEPAY, CREDIT, SPLIT
     var tenderedText by remember { mutableStateOf(totals.totalMinor.toString()) }
     var selectedCustomer by remember { mutableStateOf<CustomerEntity?>(null) }
+    var customCustomerNameText by remember { mutableStateOf("") }
     var customerDropdownOpen by remember { mutableStateOf(false) }
     var includeDeliveryFee by remember { mutableStateOf(false) }
     var deliveryFeeText by remember { mutableStateOf("") }
@@ -262,7 +264,7 @@ fun CheckoutDialog(
                                     color = Color(0xFF0F172A),
                                 )
                                 Text(
-                                    text = "ဈေးဝယ်သူ: ${selectedCustomer?.name ?: "Walking Customer"} • $selectedMethod",
+                                    text = "ဈေးဝယ်သူ: ${selectedCustomer?.name ?: customCustomerNameText.trim().ifBlank { "Walking Customer" }} • $selectedMethod",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Color(0xFF334155),
@@ -430,6 +432,21 @@ fun CheckoutDialog(
                             )
                         }
                     }
+                }
+
+                if (selectedCustomer == null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customCustomerNameText,
+                        onValueChange = { customCustomerNameText = it },
+                        label = { Text("စျေးဝယ်သူ အမည် (Receipt တွင်ပေါ်ရန် - Optional)", fontSize = 12.sp) },
+                        placeholder = { Text("မထည့်ပါက Walking Customer ဟုပေါ်ပါမည်", fontSize = 12.sp) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_customer_name_input"),
+                        shape = RoundedCornerShape(10.dp),
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -795,7 +812,8 @@ fun CheckoutDialog(
                         val status = if (isPendingPickup) "PENDING_PICKUP" else "PICKED_UP"
                         val date = if (isPendingPickup && pickupDateMode == "SPECIFIC") specificPickupDateText.ifBlank { null } else null
                         val note = if (isPendingPickup) pickupNoteText.ifBlank { null } else null
-                        onConfirm(selectedMethod, tenderedToPass, selectedCustomer, splitCash, splitDigital, deliveryFeeMinor, status, date, note)
+                        val customName = if (selectedCustomer == null) customCustomerNameText.trim().ifBlank { null } else null
+                        onConfirm(selectedMethod, tenderedToPass, selectedCustomer, splitCash, splitDigital, deliveryFeeMinor, status, date, note, customName)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
