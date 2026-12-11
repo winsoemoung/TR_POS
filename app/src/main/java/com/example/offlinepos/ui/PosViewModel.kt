@@ -733,6 +733,7 @@ class PosViewModel(private val context: Context) : ViewModel() {
                     suppliers = suppliers.value,
                     biMonthlyReport = biMonthlyReport.value,
                     seasonalPredictions = seasonalPredictions.value,
+                    allProductsForAnalytics = allProducts.value,
                 )
 
                 val (responseText, action) = aiEngine.processUserCommand(

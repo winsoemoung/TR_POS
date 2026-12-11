@@ -164,4 +164,5 @@ data class PosDatabaseContext(
     val suppliers: List<SupplierEntity> = emptyList(),
     val biMonthlyReport: BusinessIntelligenceEngine.BiMonthlyReport? = null,
     val seasonalPredictions: List<BusinessIntelligenceEngine.MonthlySeasonalInsight>? = null,
+    val allProductsForAnalytics: List<ProductEntity> = products,
 )

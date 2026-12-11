@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
@@ -105,6 +106,7 @@ fun AiCopilotScreen(
     var inputText by remember { mutableStateOf("") }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showBatchPriceDialog by remember { mutableStateOf(false) }
+    var showGroupSalesDialog by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
@@ -262,34 +264,66 @@ fun AiCopilotScreen(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Quick Batch Price Adjustment Action Bar (SKU Prefix / Category / % / Ks)
-                FilledTonalButton(
-                    onClick = { showBatchPriceDialog = true },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("open_batch_price_button"),
+                // Quick Batch Price Adjustment & Group Monthly Sales Report Action Row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        Icons.Default.LocalOffer,
-                        contentDescription = "Batch Price Update",
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "🏷️ SKU ရှေ့စာလုံး / အသုတ်လိုက် စျေးပြင်မည် (% သို့ Ks)",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    FilledTonalButton(
+                        onClick = { showBatchPriceDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("open_batch_price_button"),
+                    ) {
+                        Icon(
+                            Icons.Default.LocalOffer,
+                            contentDescription = "Batch Price Update",
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "🏷️ အသုတ်လိုက် စျေးပြင်",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { showGroupSalesDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("open_group_sales_button"),
+                    ) {
+                        Icon(
+                            Icons.Default.BarChart,
+                            contentDescription = "Group Monthly Sales",
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "📊 Group လစဉ်အရောင်း",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(8.dp))
 
                 // Dynamic Category / Suggestion Chips (Both Gemini General AI, BI Insights & POS Copilot)
                 val promptSuggestions = listOf(
+                    "📊 လစဉ် cement group အရောင်း",
+                    "📊 သွပ် အရောင်း စာရင်း",
+                    "📅 Group အလိုက် လစဉ်အရောင်း",
                     "🏷️ sup ၂၀၀ စျေးတက်ပါ",
                     "📈 PVC များ 5% စျေးပေါင်းထည့်ပါ",
                     "📊 ၁ ရက် & ၁၅ ရက် သုံးသပ်ချက် (BI Report)",
@@ -313,6 +347,9 @@ fun AiCopilotScreen(
                             selected = false,
                             onClick = { 
                                 val actualPrompt = when (prompt) {
+                                    "📊 လစဉ် cement group အရောင်း" -> "လစဉ် cement group အရောင်း စာရင်းပြပါ"
+                                    "📊 သွပ် အရောင်း စာရင်း" -> "သွပ် အရောင်း စာရင်း ပြပါ"
+                                    "📅 Group အလိုက် လစဉ်အရောင်း" -> "Group အလိုက် လစဉ် အရောင်း စာရင်းပြပါ"
                                     "🏷️ sup ၂၀၀ စျေးတက်ပါ" -> "sup ၂၀၀ စျေးတက်ပါ"
                                     "📈 PVC များ 5% စျေးပေါင်းထည့်ပါ" -> "pvc များအားလုံး 5% စျေးပေါင်းထည့်ရန်"
                                     "📊 ၁ ရက် & ၁၅ ရက် သုံးသပ်ချက် (BI Report)" -> "၁ ရက် နှင့် ၁၅ ရက် စီးပွားရေး သုံးသပ်ချက် အစီရင်ခံစာ (BI Report) ထုတ်ပေးပါ။ ရောင်းအကောင်းဆုံး၊ ရောင်းမထွက်သော စတော့နှင့် ပြန်လည်မှာယူရမည့် စာရင်းများကို တွက်ချက်ပြပေးပါ။"
@@ -499,6 +536,13 @@ fun AiCopilotScreen(
             BatchPriceAdjustDialog(
                 viewModel = viewModel,
                 onDismiss = { showBatchPriceDialog = false }
+            )
+        }
+
+        if (showGroupSalesDialog) {
+            GroupSalesReportDialog(
+                viewModel = viewModel,
+                onDismiss = { showGroupSalesDialog = false }
             )
         }
     }

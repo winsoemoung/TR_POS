@@ -347,6 +347,8 @@ class AiPosEngine(private val context: Context) {
             - Today's Sales Count: ${dbContext.todaySalesCount} orders
             - Today's Revenue: ${"%,d".format(dbContext.todayRevenue)} Ks
 
+            ${GroupSalesAnalytics.buildPromptMonthlyGroupSummary(dbContext)}
+
             Customer Debt Ledger:
             - Customers with Debt: ${dbContext.debtors.size}
             - Total Outstanding Debt: ${"%,d".format(dbContext.totalDebtAmount)} Ks
@@ -737,6 +739,13 @@ class AiPosEngine(private val context: Context) {
         // BBB. Batch Price Adjustment (both % and fixed Ks amount, supporting SKU prefix, category, keyword, and Myanmar digits)
         tryParseBatchPriceCommand(prompt = prompt, products = products, categories = dbContext.categories)?.let {
             return it
+        }
+
+        // BBB-2. Group & Monthly Sales Reports (e.g., "လစဉ် cement group အရောင်း စာရင်းပြပါ", "သွပ် အရောင်း စာရင်း ပြပါ")
+        if (GroupSalesAnalytics.isGroupOrMonthlySalesQuery(prompt = prompt, dbContext = dbContext)) {
+            GroupSalesAnalytics.buildOfflineReport(prompt = prompt, dbContext = dbContext)?.let { report ->
+                return Pair(report, null)
+            }
         }
 
         // 1. Promo Code Addition (e.g. "promo code ထည့်", "ကူပွန် code ထည့်", "code 787VIP ၁၀% ထည့်")
