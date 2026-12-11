@@ -74,6 +74,9 @@ interface ProductDao {
     @Query("UPDATE products SET category = :newCategory, updatedAtEpochMs = :now WHERE category = :oldCategory AND isActive = 1")
     suspend fun batchUpdateCategory(oldCategory: String, newCategory: String, now: Long): Int
 
+    @Query("UPDATE products SET category = :newCategory, updatedAtEpochMs = :now WHERE productId IN (:productIds)")
+    suspend fun moveProductsToCategory(productIds: List<Long>, newCategory: String, now: Long): Int
+
     @Query("SELECT COUNT(*) FROM products WHERE isActive = 1")
     suspend fun countProducts(): Int
 

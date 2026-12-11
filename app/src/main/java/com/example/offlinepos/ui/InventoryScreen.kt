@@ -1,6 +1,7 @@
 package com.example.offlinepos.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -40,8 +41,10 @@ import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
@@ -73,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -136,6 +140,14 @@ fun InventoryScreen(
     var stockInSuggestedQty by remember { mutableStateOf(10L) }
     var productToDelete by remember { mutableStateOf<ProductEntity?>(null) }
     var selectedProductForOptions by remember { mutableStateOf<ProductEntity?>(null) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedProductIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var productsToMoveGroup by remember { mutableStateOf<List<ProductEntity>>(emptyList()) }
+
+    BackHandler(enabled = isSelectionMode) {
+        isSelectionMode = false
+        selectedProductIds = emptySet()
+    }
 
     val urgentPredictions = predictions.filter { (it.daysRemaining <= 7 && it.currentStock > 0) || it.currentStock <= 0 }
     val urgentCount = urgentPredictions.size
@@ -149,101 +161,177 @@ fun InventoryScreen(
         matchesSearch && matchesCat
     }
 
+    val toggleProductSelection: (ProductEntity) -> Unit = { product ->
+        selectedProductIds = if (product.productId in selectedProductIds) {
+            selectedProductIds - product.productId
+        } else {
+            selectedProductIds + product.productId
+        }
+    }
+
     Scaffold(
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier.testTag("inventory_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = Color(0xFF1E293B)
-                        )
-                    }
-                },
-                title = {
-                    Text(
-                        text = "ကုန်စည်များ",
-                        fontSize = 19.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1E293B)
-                    )
-                },
-                actions = {
-                    IconButton(
-                        onClick = { isGridView = !isGridView },
-                        modifier = Modifier.testTag("toggle_grid_view_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                            contentDescription = "Toggle Grid/List View",
-                            tint = Color(0xFF334155)
-                        )
-                    }
-                    IconButton(
-                        onClick = { showCategoryDialog = true },
-                        modifier = Modifier.testTag("category_filter_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Sell,
-                            contentDescription = "Categories",
-                            tint = Color(0xFF334155)
-                        )
-                    }
-                    IconButton(
-                        onClick = { isSearchActive = !isSearchActive },
-                        modifier = Modifier.testTag("toggle_search_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = "Search",
-                            tint = Color(0xFF334155)
-                        )
-                    }
-                    if (showFloatingCart) {
+            if (isSelectionMode) {
+                val allFilteredSelected = filteredList.isNotEmpty() && filteredList.all { it.productId in selectedProductIds }
+                TopAppBar(
+                    navigationIcon = {
                         IconButton(
-                            onClick = { onOpenCart?.invoke() },
-                            modifier = Modifier.testTag("inventory_top_cart_button")
+                            onClick = {
+                                isSelectionMode = false
+                                selectedProductIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("exit_selection_mode_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.ShoppingCart,
-                                contentDescription = "Open Cart",
-                                tint = Color(0xFFDC2626)
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Exit Selection Mode",
+                                tint = Color(0xFF1E293B)
                             )
                         }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.White,
-                    navigationIconContentColor = Color(0xFF1E293B),
-                    titleContentColor = Color(0xFF1E293B),
-                    actionIconContentColor = Color(0xFF334155),
+                    },
+                    title = {
+                        Text(
+                            text = "${selectedProductIds.size} မျိုး ရွေးထားသည်",
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
+                    },
+                    actions = {
+                        TextButton(
+                            onClick = {
+                                selectedProductIds = if (allFilteredSelected) {
+                                    emptySet()
+                                } else {
+                                    filteredList.map { it.productId }.toSet()
+                                }
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("select_all_products_button")
+                        ) {
+                            Text(
+                                text = if (allFilteredSelected) "အားလုံးဖြုတ်" else "အားလုံးရွေး",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFDC2626),
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color(0xFFFEF2F2),
+                    )
                 )
-            )
+            } else {
+                TopAppBar(
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onNavigateBack,
+                            modifier = Modifier.testTag("inventory_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = Color(0xFF1E293B)
+                            )
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = "ကုန်စည်များ",
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF1E293B)
+                        )
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                isSelectionMode = true
+                                selectedProductIds = emptySet()
+                            },
+                            modifier = Modifier.testTag("inventory_multi_select_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Checklist,
+                                contentDescription = "Multi-Select Move Group",
+                                tint = Color(0xFF334155)
+                            )
+                        }
+                        IconButton(
+                            onClick = { isGridView = !isGridView },
+                            modifier = Modifier.testTag("toggle_grid_view_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isGridView) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                                contentDescription = "Toggle Grid/List View",
+                                tint = Color(0xFF334155)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showCategoryDialog = true },
+                            modifier = Modifier.testTag("category_filter_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sell,
+                                contentDescription = "Categories",
+                                tint = Color(0xFF334155)
+                            )
+                        }
+                        IconButton(
+                            onClick = { isSearchActive = !isSearchActive },
+                            modifier = Modifier.testTag("toggle_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = Color(0xFF334155)
+                            )
+                        }
+                        if (showFloatingCart) {
+                            IconButton(
+                                onClick = { onOpenCart?.invoke() },
+                                modifier = Modifier.testTag("inventory_top_cart_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ShoppingCart,
+                                    contentDescription = "Open Cart",
+                                    tint = Color(0xFFDC2626)
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.White,
+                        navigationIconContentColor = Color(0xFF1E293B),
+                        titleContentColor = Color(0xFF1E293B),
+                        actionIconContentColor = Color(0xFF334155),
+                    )
+                )
+            }
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddDialog = true },
-                modifier = Modifier
-                    .padding(bottom = if (showFloatingCart) 74.dp else 0.dp)
-                    .testTag("add_new_product_fab"),
-                containerColor = Color(0xFFE2E8F0),
-                contentColor = Color(0xFF1E293B),
-                shape = RoundedCornerShape(16.dp),
-                elevation = FloatingActionButtonDefaults.elevation(
-                    defaultElevation = 2.dp,
-                    pressedElevation = 4.dp
-                ),
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "Add Product",
-                    tint = Color(0xFF1E293B),
-                    modifier = Modifier.size(24.dp)
-                )
+            if (!isSelectionMode) {
+                FloatingActionButton(
+                    onClick = { showAddDialog = true },
+                    modifier = Modifier
+                        .padding(bottom = if (showFloatingCart) 74.dp else 0.dp)
+                        .testTag("add_new_product_fab"),
+                    containerColor = Color(0xFFE2E8F0),
+                    contentColor = Color(0xFF1E293B),
+                    shape = RoundedCornerShape(16.dp),
+                    elevation = FloatingActionButtonDefaults.elevation(
+                        defaultElevation = 2.dp,
+                        pressedElevation = 4.dp
+                    ),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = "Add Product",
+                        tint = Color(0xFF1E293B),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -305,7 +393,16 @@ fun InventoryScreen(
             ) {
                 items(categoryList) { cat ->
                     val isSelected = selectedCategoryFilter == cat
-                    val pillLabel = if (cat == "အားလုံး") "အားလုံး(${products.size} Items)" else cat
+                    val groupCount = if (cat == "အားလုံး") {
+                        products.size
+                    } else {
+                        products.count { it.category.equals(cat, ignoreCase = true) }
+                    }
+                    val pillLabel = if (cat == "အားလုံး") {
+                        "အားလုံး ($groupCount မျိုး)"
+                    } else {
+                        "$cat ($groupCount မျိုး)"
+                    }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (isSelected) Color(0xFFEAA6A6) else Color(0xFFE5E7EB),
@@ -340,8 +437,22 @@ fun InventoryScreen(
                     items(filteredList, key = { "${it.productId}_${it.sku}" }) { product ->
                         AimsProductGridCard(
                             product = product,
-                            onClick = { viewModel.openProductDetails(product) },
-                            onLongClick = { selectedProductForOptions = product },
+                            isSelectionMode = isSelectionMode,
+                            isSelected = product.productId in selectedProductIds,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    toggleProductSelection(product)
+                                } else {
+                                    viewModel.openProductDetails(product)
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelectionMode) {
+                                    selectedProductForOptions = product
+                                } else {
+                                    toggleProductSelection(product)
+                                }
+                            },
                         )
                     }
                 }
@@ -355,8 +466,86 @@ fun InventoryScreen(
                     items(filteredList, key = { "${it.productId}_${it.sku}" }) { product ->
                         AimsProductListItem(
                             product = product,
-                            onClick = { viewModel.openProductDetails(product) },
-                            onLongClick = { selectedProductForOptions = product },
+                            isSelectionMode = isSelectionMode,
+                            isSelected = product.productId in selectedProductIds,
+                            onClick = {
+                                if (isSelectionMode) {
+                                    toggleProductSelection(product)
+                                } else {
+                                    viewModel.openProductDetails(product)
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelectionMode) {
+                                    selectedProductForOptions = product
+                                } else {
+                                    toggleProductSelection(product)
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (isSelectionMode) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (showFloatingCart) 78.dp else 12.dp, start = 16.dp, end = 16.dp)
+                    .fillMaxWidth()
+                    .testTag("multi_select_bottom_bar"),
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xFF1E293B),
+                shadowElevation = 6.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (selectedProductIds.isEmpty()) {
+                                "ပြောင်းရွေ့မည့် ကုန်ပစ္စည်းများကို နှိပ်၍ ရွေးပါ"
+                            } else {
+                                "${selectedProductIds.size} မျိုး ရွေးချယ်ထားသည်"
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val selected = products.filter { it.productId in selectedProductIds }
+                            if (selected.isNotEmpty()) {
+                                productsToMoveGroup = selected
+                            }
+                        },
+                        enabled = selectedProductIds.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFDC2626),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("move_selected_to_group_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DriveFileMove,
+                            contentDescription = "Move Selected to Group",
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Group ပြောင်းရွေ့မည်",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
                         )
                     }
                 }
@@ -434,7 +623,7 @@ fun InventoryScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "အမျိုးအစား ရွေးချယ်ရန် (Categories)",
+                        text = "ကုန်ပစ္စည်း Group များ (${(categoryList.size - 1).coerceAtLeast(0)} ခု)",
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF1E293B)
@@ -470,8 +659,9 @@ fun InventoryScreen(
                                         color = if (isSelected) Color(0xFF3B1D1D) else Color(0xFF1E293B)
                                     )
                                     Text(
-                                        text = "$count မျိုး",
+                                        text = "ကုန်ပစ္စည်း $count မျိုး",
                                         fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = if (isSelected) Color(0xFF3B1D1D) else Color(0xFF64748B)
                                     )
                                 }
@@ -490,80 +680,57 @@ fun InventoryScreen(
         }
     }
 
-    // Long-Press Product Actions Dialog
+    // Long-Press Product Actions Dialog (includes current group indicator, move group, multi-select)
     selectedProductForOptions?.let { prod ->
-        Dialog(onDismissRequest = { selectedProductForOptions = null }) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = Color.White,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp)
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Text(
-                        text = prod.name,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF1E293B),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "လက်ကျန်: ${Money.formatQty(prod.effectiveStock())} ${prod.unitName} | ဈေး: %,d Ks".format(prod.sellPriceMinor),
-                        fontSize = 12.5.sp,
-                        color = Color(0xFF64748B)
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
+        val currentGroupCount = products.count { it.category.equals(prod.category, ignoreCase = true) }
+        ProductLongPressOptionsDialog(
+            product = prod,
+            groupItemCount = currentGroupCount,
+            onDismiss = { selectedProductForOptions = null },
+            onStockIn = {
+                selectedProductForOptions = null
+                stockInPreselectedProduct = prod
+                stockInSuggestedQty = 10L
+                showStockInDialog = true
+            },
+            onEditDetails = {
+                selectedProductForOptions = null
+                viewModel.openProductDetails(prod)
+            },
+            onMoveGroup = {
+                selectedProductForOptions = null
+                productsToMoveGroup = listOf(prod)
+            },
+            onStartMultiSelect = {
+                selectedProductForOptions = null
+                isSelectionMode = true
+                selectedProductIds = setOf(prod.productId)
+            },
+            onDelete = {
+                selectedProductForOptions = null
+                productToDelete = prod
+            },
+        )
+    }
 
-                    OutlinedButton(
-                        onClick = {
-                            selectedProductForOptions = null
-                            stockInPreselectedProduct = prod
-                            stockInSuggestedQty = 10L
-                            showStockInDialog = true
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.TrendingUp, contentDescription = null, tint = Color(0xFF16A34A))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("📥 အဝင်စတော့ သွင်းမည် (Stock-In)")
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    OutlinedButton(
-                        onClick = {
-                            selectedProductForOptions = null
-                            viewModel.openProductDetails(prod)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, tint = Color(0xFF2563EB))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("✏️ အချက်အလက် ကြည့်ရှု / ပြင်ဆင်မည်")
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Button(
-                        onClick = {
-                            selectedProductForOptions = null
-                            productToDelete = prod
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFDC2626)),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Default.Delete, contentDescription = null, tint = Color.White)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("🗑️ ကုန်ပစ္စည်း ဖျက်မည်", color = Color.White)
+    // Move 1 or N selected products to chosen Group
+    if (productsToMoveGroup.isNotEmpty()) {
+        MoveToGroupDialog(
+            targetProducts = productsToMoveGroup,
+            allActiveProducts = products,
+            categories = categories,
+            onDismiss = { productsToMoveGroup = emptyList() },
+            onConfirmMove = { targetGroup ->
+                val ids = productsToMoveGroup.map { it.productId }
+                viewModel.moveProductsToGroup(ids, targetGroup) { success, _ ->
+                    if (success) {
+                        productsToMoveGroup = emptyList()
+                        isSelectionMode = false
+                        selectedProductIds = emptySet()
                     }
                 }
-            }
-        }
+            },
+        )
     }
 
     // Confirm Delete Dialog for Products
@@ -676,10 +843,14 @@ fun AimsProductListItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
 ) {
+    val rowBg = if (isSelected) Color(0xFFFEF2F2) else Color.Transparent
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .background(rowBg)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -692,12 +863,21 @@ fun AimsProductListItem(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (isSelectionMode) {
+                Checkbox(
+                    checked = isSelected,
+                    onCheckedChange = { onClick() },
+                    modifier = Modifier.testTag("select_product_checkbox_${product.productId}")
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+
             // Crimson Red rounded container with white 3D isometric cube
             AimsIsometricCube()
 
             Spacer(modifier = Modifier.width(14.dp))
 
-            // Product name and price in Ks
+            // Product name, price in Ks, and current group label
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = product.name,
@@ -711,9 +891,9 @@ fun AimsProductListItem(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "%,d Ks".format(product.sellPriceMinor),
+                    text = "%,d Ks  •  📁 ${product.category.ifBlank { "အထွေထွေ" }}".format(product.sellPriceMinor),
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontSize = 13.sp,
+                        fontSize = 12.5.sp,
                         color = Color(0xFF64748B),
                     ),
                     maxLines = 1,
@@ -750,11 +930,16 @@ fun AimsProductGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Color.White,
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFF1F5F9)),
+        color = if (isSelected) Color(0xFFFEF2F2) else Color.White,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) Color(0xFFDC2626) else Color(0xFFF1F5F9)
+        ),
         shadowElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -772,17 +957,25 @@ fun AimsProductGridCard(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
                 AimsIsometricCube(modifier = Modifier.size(38.dp))
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .background(
-                            color = if (product.isActive) Color(0xFFEAA6A6) else Color(0xFFCBD5E1),
-                            shape = CircleShape
-                        )
-                )
+                if (isSelectionMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onClick() },
+                        modifier = Modifier.testTag("select_grid_checkbox_${product.productId}")
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(
+                                color = if (product.isActive) Color(0xFFEAA6A6) else Color(0xFFCBD5E1),
+                                shape = CircleShape
+                            )
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(10.dp))
             Text(
@@ -802,6 +995,17 @@ fun AimsProductGridCard(
                 style = MaterialTheme.typography.bodySmall.copy(
                     fontSize = 12.5.sp,
                     color = Color(0xFF64748B),
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "📁 ${product.category.ifBlank { "အထွေထွေ" }}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    color = Color(0xFF94A3B8),
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

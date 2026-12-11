@@ -2262,6 +2262,59 @@ class PosViewModel(private val context: Context) : ViewModel() {
         }
     }
 
+    fun moveProductsToGroup(
+        productIds: List<Long>,
+        targetGroup: String,
+        onComplete: ((Boolean, String) -> Unit)? = null,
+    ) {
+        val cleanGroup = targetGroup.trim()
+        if (cleanGroup.isBlank()) {
+            val msg = "ပြောင်းရွေ့မည့် Group အမည်ကို ရွေးချယ် သို့မဟုတ် ရိုက်ထည့်ပါ"
+            setBanner(msg)
+            onComplete?.invoke(false, msg)
+            return
+        }
+        val distinctIds = productIds.distinct()
+        if (distinctIds.isEmpty()) {
+            val msg = "ပြောင်းရွေ့မည့် ကုန်ပစ္စည်း မရွေးချယ်ရသေးပါ"
+            setBanner(msg)
+            onComplete?.invoke(false, msg)
+            return
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val now = System.currentTimeMillis()
+                var updatedRows = 0
+                distinctIds.chunked(500).forEach { chunk ->
+                    updatedRows += db.productDao().moveProductsToCategory(
+                        productIds = chunk,
+                        newCategory = cleanGroup,
+                        now = now,
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    if (updatedRows > 0) {
+                        val msg = "ကုန်ပစ္စည်း $updatedRows မျိုးကို '$cleanGroup' Group ထဲသို့ ပြောင်းရွေ့ပြီးပါပြီ"
+                        setBanner(msg)
+                        triggerAutoDriveSync("Move $updatedRows products to group $cleanGroup")
+                        onComplete?.invoke(true, msg)
+                    } else {
+                        val msg = "Group ပြောင်းရွေ့မှု မအောင်မြင်ပါ"
+                        setBanner(msg)
+                        onComplete?.invoke(false, msg)
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    val msg = "Group ပြောင်းရွေ့ရာတွင် အမှားဖြစ်ပေါ်ပါသည်: ${e.localizedMessage}"
+                    setBanner(msg)
+                    onComplete?.invoke(false, msg)
+                }
+            }
+        }
+    }
+
     // Customer CRM & Debt
     fun createCustomer(name: String, phone: String, address: String, creditLimit: Long, dueDateEpochMs: Long? = null, onResult: (Boolean, String) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {

@@ -1017,6 +1017,7 @@ fun VoucherSaleRegisterDialog(
     onOpenFullCart: () -> Unit
 ) {
     val products by viewModel.filteredProducts.collectAsState()
+    val allActiveProducts by viewModel.activeProducts.collectAsState()
     val categories by viewModel.categories.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
@@ -1092,7 +1093,7 @@ fun VoucherSaleRegisterDialog(
                         FilterChip(
                             selected = selectedCategory == "အားလုံး (All)",
                             onClick = { viewModel.setSelectedCategory("အားလုံး (All)") },
-                            label = { Text("အားလုံး") },
+                            label = { Text("အားလုံး (${allActiveProducts.size} မျိုး)") },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = BrandSalmon,
                                 selectedLabelColor = BrandSalmonText
@@ -1100,10 +1101,11 @@ fun VoucherSaleRegisterDialog(
                         )
                     }
                     items(categories) { cat ->
+                        val catCount = allActiveProducts.count { it.category.equals(cat, ignoreCase = true) }
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { viewModel.setSelectedCategory(cat) },
-                            label = { Text(cat) },
+                            label = { Text("$cat ($catCount မျိုး)") },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = BrandSalmon,
                                 selectedLabelColor = BrandSalmonText
@@ -1247,6 +1249,13 @@ fun VoucherSaleRegisterDialog(
 @Composable
 fun CategoriesManagerDialog(viewModel: PosViewModel, onDismiss: () -> Unit) {
     val categories by viewModel.categories.collectAsState()
+    val activeProducts by viewModel.activeProducts.collectAsState()
+    val groupList = remember(categories, activeProducts) {
+        (categories + activeProducts.map { it.category })
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+    }
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(16.dp),
@@ -1254,27 +1263,46 @@ fun CategoriesManagerDialog(viewModel: PosViewModel, onDismiss: () -> Unit) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
-                Text("ကုန်အုပ်စုများ (Categories)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("ကုန်အုပ်စုများ (Groups - ${groupList.size} ခု)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 Spacer(modifier = Modifier.height(12.dp))
                 LazyColumn(modifier = Modifier.height(260.dp)) {
-                    items(categories) { cat ->
+                    items(groupList) { cat ->
+                        val itemCount = activeProducts.count { it.category.equals(cat, ignoreCase = true) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(BrandSalmon),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Icon(Icons.Default.Category, contentDescription = null, tint = BrandSalmonText, modifier = Modifier.size(16.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(BrandSalmon),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Default.Category, contentDescription = null, tint = BrandSalmonText, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(cat, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextDark)
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(cat, fontSize = 14.sp, color = TextDark)
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = BrandSalmon.copy(alpha = 0.5f),
+                            ) {
+                                Text(
+                                    text = "$itemCount မျိုး",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = BrandSalmonText,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                )
+                            }
                         }
                         HorizontalDivider(color = BorderLight, thickness = 0.5.dp)
                     }
