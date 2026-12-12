@@ -156,7 +156,7 @@ fun SettingsStoreSubpage(
                             contentPadding = PaddingValues(0.dp),
                             modifier = Modifier.height(28.dp),
                         ) {
-                            Text("🗑️ Mūla Logo သို့ ပြန်ထားမည်", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+                            Text("🗑️ မူလ Logo သို့ ပြန်ထားမည်", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }

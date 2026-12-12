@@ -308,15 +308,14 @@ fun FeaturesHomeScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text("TR", fontWeight = FontWeight.Black, fontSize = 11.sp, color = MaterialTheme.colorScheme.primary)
-                            }
-                        }
+                        StoreLogoAvatar(
+                            customLogoPath = storeProfile.customLogoPath,
+                            contentDescription = "Store Logo",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape),
+                        )
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(

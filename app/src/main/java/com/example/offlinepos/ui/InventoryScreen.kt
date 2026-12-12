@@ -152,6 +152,10 @@ fun InventoryScreen(
     val urgentPredictions = predictions.filter { (it.daysRemaining <= 7 && it.currentStock > 0) || it.currentStock <= 0 }
     val urgentCount = urgentPredictions.size
 
+    val categoryList = remember(categories, products) {
+        listOf("အားလုံး") + (categories + products.map { it.category }).filter { it.isNotBlank() }.distinct()
+    }
+
     val filteredList = products.filter {
         val matchesSearch = searchQuery.isBlank() ||
                 it.name.contains(searchQuery, ignoreCase = true) ||
@@ -169,6 +173,60 @@ fun InventoryScreen(
         }
     }
 
+    if (isGridView) {
+        InventoryThumbnailView(
+            products = products,
+            categoryList = categoryList,
+            selectedCategoryFilter = selectedCategoryFilter,
+            onSelectCategoryFilter = { selectedCategoryFilter = it },
+            searchQuery = searchQuery,
+            onSearchQueryChange = { searchQuery = it },
+            storeProfile = storeProfile,
+            cart = cart,
+            totalCartItems = totalCartItems,
+            totalAmountMinor = totals.totalMinor,
+            showFloatingCart = showFloatingCart,
+            isSelectionMode = isSelectionMode,
+            selectedProductIds = selectedProductIds,
+            onNavigateBack = onNavigateBack,
+            onSwitchToListView = { isGridView = false },
+            onOpenCategoryDialog = { showCategoryDialog = true },
+            onOpenCart = onOpenCart,
+            onEnterSelectionMode = {
+                isSelectionMode = true
+                selectedProductIds = emptySet()
+            },
+            onExitSelectionMode = {
+                isSelectionMode = false
+                selectedProductIds = emptySet()
+            },
+            onToggleSelectAllFiltered = { listToToggle ->
+                val allSelected = listToToggle.isNotEmpty() && listToToggle.all { it.productId in selectedProductIds }
+                selectedProductIds = if (allSelected) {
+                    emptySet()
+                } else {
+                    listToToggle.map { it.productId }.toSet()
+                }
+            },
+            onToggleProductSelection = toggleProductSelection,
+            onOpenMoveSelectedGroup = {
+                val selected = products.filter { it.productId in selectedProductIds }
+                if (selected.isNotEmpty()) {
+                    productsToMoveGroup = selected
+                }
+            },
+            onOpenAddProduct = { showAddDialog = true },
+            onOpenProductDetails = { viewModel.openProductDetails(it) },
+            onLongPressProduct = { selectedProductForOptions = it },
+            onQuickOrderProduct = { product ->
+                if (product.isRoofingSheet) {
+                    viewModel.openRoofingCalculator(product)
+                } else {
+                    viewModel.addToCart(product)
+                }
+            },
+        )
+    } else {
     Scaffold(
         topBar = {
             if (isSelectionMode) {
@@ -606,6 +664,7 @@ fun InventoryScreen(
             }
         }
         }
+    }
     }
 
     // Category Filter Selection Dialog (triggered by Tag Icon in TopAppBar)

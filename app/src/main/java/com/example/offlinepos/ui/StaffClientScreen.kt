@@ -59,6 +59,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -178,20 +179,33 @@ fun StaffClientScreen(
 
     Scaffold(
         topBar = {
+            val staffStoreProfile by viewModel.storeProfile.collectAsState()
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = "📱 787 ဆိုင်ဝန်ထမ်း Client",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StoreLogoAvatar(
+                            customLogoPath = staffStoreProfile.customLogoPath,
+                            contentDescription = "Store Logo",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape),
                         )
-                        Text(
-                            text = if (isConnected) "🟢 ${serverStatus?.storeName ?: "Main Server Online"}" else "🔴 ချိတ်ဆက်မှုမရှိသေးပါ",
-                            fontSize = 11.sp,
-                            color = if (isConnected) Color(0xFF16A34A) else Color(0xFFDC2626),
-                            fontWeight = FontWeight.SemiBold,
-                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "📱 787 ဆိုင်ဝန်ထမ်း Client",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = if (isConnected) "🟢 ${serverStatus?.storeName ?: "Main Server Online"}" else "🔴 ချိတ်ဆက်မှုမရှိသေးပါ",
+                                fontSize = 11.sp,
+                                color = if (isConnected) Color(0xFF16A34A) else Color(0xFFDC2626),
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 },
                 actions = {

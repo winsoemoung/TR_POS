@@ -13,6 +13,8 @@ import com.example.offlinepos.R
 import java.io.File
 
 import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 
 @Composable
@@ -63,10 +65,10 @@ fun StoreLogoAvatar(
         )
     } else {
         Image(
-            painter = painterResource(id = R.drawable.aims_logo),
+            painter = painterResource(id = R.drawable.santhit_default_logo),
             contentDescription = contentDescription,
             contentScale = contentScale,
-            modifier = finalModifier,
+            modifier = finalModifier.background(Color.White),
         )
     }
 }

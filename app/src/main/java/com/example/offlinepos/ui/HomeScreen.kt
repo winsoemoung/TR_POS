@@ -2027,7 +2027,15 @@ fun ProfileInfoDialog(viewModel: PosViewModel, onDismiss: () -> Unit, onOpenSett
         ) {
             Column(modifier = Modifier.padding(20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.AccountCircle, contentDescription = null, tint = BrandRed, modifier = Modifier.size(36.dp))
+                    StoreLogoAvatar(
+                        customLogoPath = storeProfile.customLogoPath,
+                        contentDescription = "Account Logo",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .border(1.5.dp, BrandRed, androidx.compose.foundation.shape.CircleShape),
+                    )
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(storeProfile.storeName, fontWeight = FontWeight.Bold, fontSize = 16.sp)
@@ -2108,8 +2116,26 @@ fun SideNavDrawerDialog(
             colors = CardDefaults.cardColors(containerColor = Color.White),
             modifier = Modifier.fillMaxWidth()
         ) {
+            val drawerStoreProfile by viewModel.storeProfile.collectAsState()
             Column(modifier = Modifier.padding(20.dp)) {
-                Text("TR-POS စနစ် မီနူး", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = BrandRed)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StoreLogoAvatar(
+                        customLogoPath = drawerStoreProfile.customLogoPath,
+                        contentDescription = "Store Logo",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .border(1.dp, BrandRed, androidx.compose.foundation.shape.CircleShape),
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = drawerStoreProfile.storeName.ifBlank { "TR-POS စနစ် မီနူး" },
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = BrandRed,
+                    )
+                }
                 Spacer(modifier = Modifier.height(14.dp))
 
                 DrawerMenuItem("ကုန်စည်စာရင်း (Inventory)", Icons.Default.Inventory) {
